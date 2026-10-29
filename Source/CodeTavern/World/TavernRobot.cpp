@@ -1,5 +1,6 @@
 #include "TavernRobot.h"
 #include "RobotAIController.h"
+#include "Navigation/PathFollowingComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
