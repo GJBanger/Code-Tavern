@@ -8,7 +8,6 @@
 
 class UStaticMeshComponent;
 class UCameraComponent;
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FRobotMoveFinished, ERobotMoveOutcome, Outcome);
 
 UCLASS()
 class CODETAVERN_API ATavernRobot : public ACharacter, public IRobotControl
@@ -18,6 +17,7 @@ public:
     ATavernRobot();
     virtual ERobotMoveResult MoveToPoint(const FVector& Target) override;
     virtual void StopRobot() override;
+    virtual FRobotMoveFinished& GetMoveFinishedDelegate() override { return OnMoveFinished; }
 
     UPROPERTY(BlueprintAssignable, Category="Robot|Commands")
     FRobotMoveFinished OnMoveFinished;
