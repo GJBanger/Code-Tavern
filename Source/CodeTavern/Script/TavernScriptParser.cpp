@@ -93,7 +93,8 @@ bool FTavernScriptParser::Parse(const FString& Source, TArray<FTavernInstruction
         if (Token.Kind == EToken::Newline) { Token = Lexer.Next(); continue; }
         FTavernInstruction Instruction;
         Instruction.Line = Token.Line;
-        if (Token.Kind != EToken::Identifier || Token.Text != TEXT("move"))
+        // FString comparison operators ignore case; language keywords must not.
+        if (Token.Kind != EToken::Identifier || !Token.Text.Equals(TEXT("move"), ESearchCase::CaseSensitive))
             return Fail(Token.Line, TEXT("Expected move(x, y)."));
         Token = Lexer.Next();
         if (Token.Kind != EToken::Left) return Fail(Token.Line, TEXT("Expected '('."));

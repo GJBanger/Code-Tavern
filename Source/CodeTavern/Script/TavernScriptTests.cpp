@@ -44,6 +44,16 @@ bool FTavernParserTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Error after valid command"), FTavernScriptParser::Parse(TEXT("move(0,0)\n\nunknown(1,2)"), Code, Error));
     TestEqual(TEXT("Original source line"), Error.Line, 3);
     TestTrue(TEXT("Atomic parsing"), Code.IsEmpty());
+    const TCHAR* WrongCase[] = { TEXT("Move"), TEXT("MOVE"), TEXT("mOve"), TEXT("movE") };
+    for (const TCHAR* Name : WrongCase)
+    {
+        const FString Source = FString::Printf(TEXT("move(0,0)\r\n\r\n%s(1,2)"), Name);
+        TestFalse(FString::Printf(TEXT("Reject case variant %s after valid command"), Name),
+            FTavernScriptParser::Parse(Source, Code, Error));
+        TestEqual(TEXT("Case error preserves source line"), Error.Line, 3);
+        TestFalse(TEXT("Case error has diagnostic"), Error.Message.IsEmpty());
+        TestTrue(TEXT("Case error discards entire program"), Code.IsEmpty());
+    }
     TestFalse(TEXT("Bounded source"), FTavernScriptParser::Parse(FString::ChrN(FTavernScriptParser::MaxSourceLength + 1, ' '), Code, Error));
     TestFalse(TEXT("Numeric overflow"), FTavernScriptParser::Parse(TEXT("move(") + FString::ChrN(400, '9') + TEXT(",0)"), Code, Error));
     return true;
