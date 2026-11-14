@@ -3,6 +3,8 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Engine/World.h"
+#include "../World/TavernRobot.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTavernParserTest, "CodeTavern.Script.Parser",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -15,14 +17,22 @@ bool FTavernParserTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Instruction count"), Code.Num(), 3);
     if (Code.Num() == 3)
     {
-        TestEqual(TEXT("Second y"), Code[1].Y, 500.0);
+        FTavernScriptEnvironment Environment;
+        FString Message;
+        double Value = 0;
+        TestTrue(TEXT("Evaluate literal"), Environment.Evaluate(Code[1].Y, Value, Message));
+        TestEqual(TEXT("Second y"), Value, 500.0);
         TestEqual(TEXT("Third line"), Code[2].Line, 3);
     }
     TestTrue(TEXT("Whitespace, signs, fractions, mixed newlines"),
         FTavernScriptParser::Parse(TEXT("\r\n\tmove(-.5, +12.)\rmove(0.25, -3)\n"), Code, Error));
     if (Code.Num() == 2)
     {
-        TestEqual(TEXT("Signed fraction"), Code[0].X, -0.5);
+        FTavernScriptEnvironment Environment;
+        FString Message;
+        double Value = 0;
+        TestTrue(TEXT("Evaluate signed fraction"), Environment.Evaluate(Code[0].X, Value, Message));
+        TestEqual(TEXT("Signed fraction"), Value, -0.5);
         TestEqual(TEXT("CR line number"), Code[1].Line, 3);
     }
     TestTrue(TEXT("Empty source"), FTavernScriptParser::Parse(TEXT(" \t\r\n\n"), Code, Error));
@@ -31,7 +41,7 @@ bool FTavernParserTest::RunTest(const FString& Parameters)
         TEXT("move(1)"), TEXT("move(1 2)"), TEXT("move(1,2,3)"), TEXT("move(1,2"),
         TEXT("move(1,2);"), TEXT("move(1,2) move(3,4)"), TEXT("Move(1,2)"),
         TEXT("move(nan,0)"), TEXT("move(inf,0)"), TEXT("move(1e3,0)"), TEXT("move(+,0)"),
-        TEXT("move(.,0)"), TEXT("move(--1,0)"), TEXT("move(1,\n2)"), TEXT("while True:"),
+        TEXT("move(.,0)"), TEXT("move(1,\n2)"), TEXT("while True:"),
         TEXT("import os"), TEXT("move(1,2) # comment")
     };
     for (const TCHAR* Text : Invalid)
@@ -81,6 +91,140 @@ bool FTavernScriptLifecycleTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Reset line"), Script->GetScriptResult().Line, 0);
     TestTrue(TEXT("Reset message"), Script->GetScriptResult().Message.IsEmpty());
     TestTrue(TEXT("Restart after error"), Script->StartScript(TEXT(""), nullptr));
+    return true;
+}
+#endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTavernExpressionsTest, "CodeTavern.Script.Expressions",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTavernExpressionsTest::RunTest(const FString& Parameters)
+{
+    FTavernScriptEnvironment Environment;
+    TArray<FTavernInstruction> Code;
+    FTavernParseError Error;
+    FString Message;
+    auto Evaluate = [&](const FString& Text, double Expected)
+    {
+        if (!TestTrue(Text + TEXT(" parses"), FTavernScriptParser::Parse(TEXT("value = ") + Text, Code, Error))) return;
+        double Value = 0;
+        TestTrue(Text + TEXT(" evaluates"), Environment.Evaluate(Code[0].X, Value, Message));
+        TestEqual(Text + TEXT(" result"), Value, Expected);
+    };
+    Evaluate(TEXT("2 + 3 * 4"), 14);
+    Evaluate(TEXT("(2 + 3) * 4"), 20);
+    Evaluate(TEXT("20 / 2 / 2"), 5);
+    Evaluate(TEXT("10 - 3 - 2"), 5);
+    Evaluate(TEXT("--1 + +-2"), -1);
+    Evaluate(TEXT("-(2 + 3) * +4"), -20);
+    Evaluate(TEXT("1/2 + .25"), .75);
+    TestTrue(TEXT("Assign x"), Environment.Assign(TEXT("x"), 400, Message));
+    TestTrue(TEXT("Assign case-distinct X"), Environment.Assign(TEXT("X"), 2, Message));
+    Evaluate(TEXT("x + X"), 402);
+    TestTrue(TEXT("Expression compiled once"), FTavernScriptParser::Parse(TEXT("move(x + 1, 0)"), Code, Error));
+    double Value = 0;
+    TestTrue(TEXT("First evaluation"), Environment.Evaluate(Code[0].X, Value, Message));
+    TestEqual(TEXT("Initial environment"), Value, 401.0);
+    Environment.Assign(TEXT("x"), 800, Message);
+    TestTrue(TEXT("Reevaluation"), Environment.Evaluate(Code[0].X, Value, Message));
+    TestEqual(TEXT("No parser substitution"), Value, 801.0);
+    const TCHAR* RuntimeErrors[] = { TEXT("missing"), TEXT("1 / 0"), TEXT("1 / -0"), TEXT("1 / (2-2)") };
+    for (const TCHAR* Text : RuntimeErrors)
+    {
+        if (TestTrue(TEXT("Runtime failure is valid syntax"), FTavernScriptParser::Parse(FString(TEXT("x = ")) + Text, Code, Error)))
+        {
+            TestFalse(Text, Environment.Evaluate(Code[0].X, Value, Message));
+            TestFalse(TEXT("Evaluation diagnostic"), Message.IsEmpty());
+        }
+    }
+    const FString Huge = FString::ChrN(200, '9');
+    if (TestTrue(TEXT("Finite operands parse"), FTavernScriptParser::Parse(TEXT("x = ") + Huge + TEXT(" * ") + Huge, Code, Error)))
+    {
+        TestFalse(TEXT("Overflow is a runtime error"), Environment.Evaluate(Code[0].X, Value, Message));
+        TestFalse(TEXT("Overflow diagnostic"), Message.IsEmpty());
+    }
+    Environment.Reset();
+    for (int32 I = 0; I < FTavernScriptEnvironment::MaxVariables; ++I)
+        TestTrue(TEXT("Variable capacity"), Environment.Assign(FString::Printf(TEXT("v%d"), I), I, Message));
+    TestFalse(TEXT("Variable limit"), Environment.Assign(TEXT("extra"), 0, Message));
+    TestTrue(TEXT("Reassign at capacity"), Environment.Assign(TEXT("v0"), 10, Message));
+    Environment.Reset();
+    TestFalse(TEXT("Reset clears variables"), Environment.Find(TEXT("v0"), Value));
+    const TCHAR* BadSyntax[] = { TEXT("x ="), TEXT("x = 1 +"), TEXT("x = (2"), TEXT("x = 2 ** 3"),
+        TEXT("x = 'text'"), TEXT("x = 1 2"), TEXT("x == 2"), TEXT("move = 2"), TEXT("if = 1"), TEXT("x = f(1)") };
+    for (const TCHAR* Text : BadSyntax)
+    {
+        TestFalse(Text, FTavernScriptParser::Parse(FString(TEXT("move(0,0)\n")) + Text, Code, Error));
+        TestEqual(TEXT("Syntax line"), Error.Line, 2);
+        TestTrue(TEXT("Atomic syntax rejection"), Code.IsEmpty());
+    }
+    TestFalse(TEXT("Nesting bound"), FTavernScriptParser::Parse(TEXT("x = ") + FString::ChrN(40, '(') + TEXT("1") + FString::ChrN(40, ')'), Code, Error));
+    FString Complex = TEXT("x = 1");
+    for (int32 I = 0; I < 128; ++I) Complex += TEXT("+1");
+    TestFalse(TEXT("Expression term bound"), FTavernScriptParser::Parse(Complex, Code, Error));
+    TestFalse(TEXT("Identifier bound"), FTavernScriptParser::Parse(FString::ChrN(65, 'x') + TEXT("=1"), Code, Error));
+    FString LongProgram;
+    for (int32 I = 0; I <= FTavernScriptParser::MaxInstructions; ++I) LongProgram += TEXT("x=1\n");
+    TestFalse(TEXT("Instruction bound"), FTavernScriptParser::Parse(LongProgram, Code, Error));
+    TestTrue(TEXT("Instruction limit atomic"), Code.IsEmpty());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTavernVariablesTest, "CodeTavern.Script.Variables",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTavernVariablesTest::RunTest(const FString& Parameters)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("Test world"), World)) return false;
+    ATavernRobot* Robot = World->SpawnActor<ATavernRobot>();
+    if (!TestNotNull(TEXT("Robot"), Robot)) { World->DestroyWorld(false); return false; }
+    UTavernScriptComponent* Script = NewObject<UTavernScriptComponent>(Robot);
+    Script->RegisterComponent();
+    Script->MaxOperationsPerTick = 1;
+    auto Tick = [&]() { Script->TickComponent(0.016f, LEVELTICK_All, nullptr); };
+    double Value = 0;
+    TestTrue(TEXT("Start assignments"), Script->StartScript(TEXT("x=400\ny=200\nx=x+400"), Robot));
+    TestFalse(TEXT("No eager assignment"), Script->GetVariable(TEXT("x"), Value));
+    Tick();
+    TestEqual(TEXT("Assignment consumes tick budget"), Script->GetScriptResult().CompletedCommands, 1);
+    TestTrue(TEXT("x exists"), Script->GetVariable(TEXT("x"), Value));
+    TestEqual(TEXT("First x"), Value, 400.0);
+    TestFalse(TEXT("Second assignment not executed"), Script->GetVariable(TEXT("y"), Value));
+    Tick(); Tick();
+    TestTrue(TEXT("Assignment completion"), Script->GetScriptResult().State == ETavernScriptState::Completed);
+    Script->GetVariable(TEXT("x"), Value);
+    TestEqual(TEXT("Runtime reassignment"), Value, 800.0);
+    TestTrue(TEXT("Start runtime failure"), Script->StartScript(TEXT("x=1\nx=x/(1-1)\ny=3"), Robot));
+    Tick(); Tick();
+    TestTrue(TEXT("Division error state"), Script->GetScriptResult().State == ETavernScriptState::Error);
+    TestEqual(TEXT("Division error line"), Script->GetScriptResult().Line, 2);
+    Script->GetVariable(TEXT("x"), Value);
+    TestEqual(TEXT("Failed assignment preserves old value"), Value, 1.0);
+    TestFalse(TEXT("Execution stops on error"), Script->GetVariable(TEXT("y"), Value));
+    TestTrue(TEXT("Unknown move argument accepted until runtime"), Script->StartScript(TEXT("x=1\nmove(missing,0)"), Robot));
+    Tick(); Tick();
+    TestEqual(TEXT("Move expression error line"), Script->GetScriptResult().Line, 2);
+    TestTrue(TEXT("Unknown variable diagnosis"), Script->GetScriptResult().Message.Contains(TEXT("Unknown variable")));
+    TestTrue(TEXT("Stop test starts"), Script->StartScript(TEXT("x=1\nx=2"), Robot));
+    Tick(); Script->StopScript(); Tick();
+    Script->GetVariable(TEXT("x"), Value);
+    TestEqual(TEXT("Stopped assignment does not execute"), Value, 1.0);
+    Script->ResetScript();
+    TestFalse(TEXT("Reset environment"), Script->GetVariable(TEXT("x"), Value));
+    TestTrue(TEXT("Fresh run"), Script->StartScript(TEXT("x=x+1"), Robot));
+    Tick();
+    TestTrue(TEXT("No environment leaks across runs"), Script->GetScriptResult().State == ETavernScriptState::Error);
+    FString Many;
+    for (int32 I = 0; I <= FTavernScriptEnvironment::MaxVariables; ++I) Many += FString::Printf(TEXT("v%d=%d\n"), I, I);
+    TestTrue(TEXT("Capacity checked at runtime"), Script->StartScript(Many, Robot));
+    for (int32 I = 0; I <= FTavernScriptEnvironment::MaxVariables; ++I) Tick();
+    TestTrue(TEXT("Variable capacity error"), Script->GetScriptResult().State == ETavernScriptState::Error);
+    TestEqual(TEXT("Variable capacity line"), Script->GetScriptResult().Line, 65);
+    Script->ResetScript();
+    Script->DestroyComponent();
+    World->DestroyWorld(false);
     return true;
 }
 #endif

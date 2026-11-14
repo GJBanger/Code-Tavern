@@ -1,15 +1,17 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "TavernScriptExpression.h"
 
 // Keep syntax and instructions independent of actors and navigation.
-enum class ETavernOpcode : uint8 { Move };
+enum class ETavernOpcode : uint8 { Move, Assign };
 
 struct FTavernInstruction
 {
     ETavernOpcode Opcode = ETavernOpcode::Move;
-    double X = 0;
-    double Y = 0;
+    FTavernExpression X;
+    FTavernExpression Y;
+    FString Variable;
     int32 Line = 1;
 };
 
@@ -24,5 +26,7 @@ class CODETAVERN_API FTavernScriptParser
 public:
     // Bounded synchronous compilation, before any world command is issued.
     static constexpr int32 MaxSourceLength = 65536;
+    static constexpr int32 MaxInstructions = 4096;
+    static constexpr int32 MaxIdentifierLength = 64;
     static bool Parse(const FString& Source, TArray<FTavernInstruction>& Out, FTavernParseError& Error);
 };

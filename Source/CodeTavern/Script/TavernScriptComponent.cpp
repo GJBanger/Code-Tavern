@@ -61,6 +61,7 @@ void UTavernScriptComponent::ResetScript()
     SetComponentTickEnabled(false);
     bWaitingForMove = false;
     Program.Reset();
+    Environment.Reset();
     NextInstruction = 0;
     Result = FTavernScriptResult();
 }
@@ -110,9 +111,29 @@ void UTavernScriptComponent::TickComponent(float DeltaTime, ELevelTick TickType,
         Result.Line = Instruction.Line;
         switch (Instruction.Opcode)
         {
+        case ETavernOpcode::Assign:
+        {
+            double Value = 0;
+            FString Error;
+            if (!Environment.Evaluate(Instruction.X, Value, Error) || !Environment.Assign(Instruction.Variable, Value, Error))
+            {
+                Fail(Error);
+                return;
+            }
+            ++NextInstruction;
+            ++Result.CompletedCommands;
+            break;
+        }
         case ETavernOpcode::Move:
         {
-            const ERobotMoveResult MoveResult = Robot->MoveToPoint(FVector(Instruction.X, Instruction.Y, FloorZ));
+            double X = 0, Y = 0;
+            FString Error;
+            if (!Environment.Evaluate(Instruction.X, X, Error) || !Environment.Evaluate(Instruction.Y, Y, Error))
+            {
+                Fail(Error);
+                return;
+            }
+            const ERobotMoveResult MoveResult = Robot->MoveToPoint(FVector(X, Y, FloorZ));
             if (MoveResult == ERobotMoveResult::Started)
             {
                 bWaitingForMove = true;

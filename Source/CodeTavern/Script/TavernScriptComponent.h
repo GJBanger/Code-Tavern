@@ -43,6 +43,9 @@ public:
     UFUNCTION(BlueprintPure, Category="Tavern|Script")
     FTavernScriptResult GetScriptResult() const { return Result; }
 
+    UFUNCTION(BlueprintPure, Category="Tavern|Script")
+    bool GetVariable(const FString& Name, double& Value) const { Value = 0; return Environment.Find(Name, Value); }
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tavern|Script", meta=(ClampMin="1", ClampMax="256"))
     int32 MaxOperationsPerTick = 16;
     // move(x,y) addresses the XY floor plane in world centimetres.
@@ -60,6 +63,7 @@ private:
     void Complete();
 
     TArray<FTavernInstruction> Program;
+    FTavernScriptEnvironment Environment;
     TWeakObjectPtr<UObject> Target;
     FTavernScriptResult Result;
     int32 NextInstruction = 0;
