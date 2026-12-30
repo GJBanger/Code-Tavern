@@ -51,6 +51,12 @@ bool FTavernScriptEnvironment::Evaluate(const FTavernExpression& Expression, dou
             case ETavernExpressionOp::Add: Value = Left + Right; break;
             case ETavernExpressionOp::Subtract: Value = Left - Right; break;
             case ETavernExpressionOp::Multiply: Value = Left * Right; break;
+            case ETavernExpressionOp::Equal: Value = Left == Right ? 1 : 0; break;
+            case ETavernExpressionOp::NotEqual: Value = Left != Right ? 1 : 0; break;
+            case ETavernExpressionOp::Less: Value = Left < Right ? 1 : 0; break;
+            case ETavernExpressionOp::LessEqual: Value = Left <= Right ? 1 : 0; break;
+            case ETavernExpressionOp::Greater: Value = Left > Right ? 1 : 0; break;
+            case ETavernExpressionOp::GreaterEqual: Value = Left >= Right ? 1 : 0; break;
             case ETavernExpressionOp::Divide:
                 if (Right == 0) return Fail(TEXT("Division by zero."));
                 Value = Left / Right;

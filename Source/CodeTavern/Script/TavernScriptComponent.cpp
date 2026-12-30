@@ -111,6 +111,26 @@ void UTavernScriptComponent::TickComponent(float DeltaTime, ELevelTick TickType,
         Result.Line = Instruction.Line;
         switch (Instruction.Opcode)
         {
+        case ETavernOpcode::JumpIfFalse:
+        case ETavernOpcode::Jump:
+        {
+            if (Instruction.JumpTarget < 0 || Instruction.JumpTarget > Program.Num())
+            {
+                Fail(TEXT("Invalid control flow target."));
+                return;
+            }
+            double Condition = 0;
+            FString Error;
+            if (Instruction.Opcode == ETavernOpcode::JumpIfFalse && !Environment.Evaluate(Instruction.X, Condition, Error))
+            {
+                Fail(Error);
+                return;
+            }
+            NextInstruction = Instruction.Opcode == ETavernOpcode::Jump || Condition == 0
+                ? Instruction.JumpTarget : NextInstruction + 1;
+            // Control flow consumes the tick budget, but is not a completed user command.
+            break;
+        }
         case ETavernOpcode::Assign:
         {
             double Value = 0;

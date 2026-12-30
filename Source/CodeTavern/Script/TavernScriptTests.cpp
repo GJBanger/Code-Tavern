@@ -25,7 +25,7 @@ bool FTavernParserTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Third line"), Code[2].Line, 3);
     }
     TestTrue(TEXT("Whitespace, signs, fractions, mixed newlines"),
-        FTavernScriptParser::Parse(TEXT("\r\n\tmove(-.5, +12.)\rmove(0.25, -3)\n"), Code, Error));
+        FTavernScriptParser::Parse(TEXT("\r\nmove\t(-.5, +12.)\rmove(0.25, -3)\n"), Code, Error));
     if (Code.Num() == 2)
     {
         FTavernScriptEnvironment Environment;
@@ -35,7 +35,7 @@ bool FTavernParserTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Signed fraction"), Value, -0.5);
         TestEqual(TEXT("CR line number"), Code[1].Line, 3);
     }
-    TestTrue(TEXT("Empty source"), FTavernScriptParser::Parse(TEXT(" \t\r\n\n"), Code, Error));
+    TestTrue(TEXT("Empty source"), FTavernScriptParser::Parse(TEXT(" \r\n\n"), Code, Error));
     TestEqual(TEXT("Empty instructions"), Code.Num(), 0);
     const TCHAR* Invalid[] = {
         TEXT("move(1)"), TEXT("move(1 2)"), TEXT("move(1,2,3)"), TEXT("move(1,2"),
@@ -223,6 +223,138 @@ bool FTavernVariablesTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Variable capacity error"), Script->GetScriptResult().State == ETavernScriptState::Error);
     TestEqual(TEXT("Variable capacity line"), Script->GetScriptResult().Line, 65);
     Script->ResetScript();
+    Script->DestroyComponent();
+    World->DestroyWorld(false);
+    return true;
+}
+#endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTavernConditionsSyntaxTest, "CodeTavern.Script.ConditionsSyntax",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTavernConditionsSyntaxTest::RunTest(const FString& Parameters)
+{
+    TArray<FTavernInstruction> Code;
+    FTavernParseError Error;
+    FTavernScriptEnvironment Environment;
+    FString Message;
+    struct FComparison { const TCHAR* Text; double Expected; };
+    const FComparison Comparisons[] = {
+        {TEXT("2 == 2"), 1}, {TEXT("2 == 3"), 0}, {TEXT("2 != 3"), 1}, {TEXT("2 != 2"), 0},
+        {TEXT("2 < 3"), 1}, {TEXT("2 < 2"), 0}, {TEXT("2 <= 2"), 1}, {TEXT("3 <= 2"), 0},
+        {TEXT("3 > 2"), 1}, {TEXT("2 > 2"), 0}, {TEXT("2 >= 2"), 1}, {TEXT("1 >= 2"), 0},
+        {TEXT("2 + 3 * 4 == 14"), 1}, {TEXT("1 < 2 + 3"), 1}, {TEXT("(1 < 2) + 4"), 5},
+        {TEXT("-2 * 3 < -5"), 1}, {TEXT("(1 < 2) == 1"), 1}
+    };
+    for (const FComparison& Case : Comparisons)
+    {
+        if (!TestTrue(Case.Text, FTavernScriptParser::Parse(FString(TEXT("x=")) + Case.Text, Code, Error))) continue;
+        double Value = 0;
+        TestTrue(TEXT("Evaluate comparison"), Environment.Evaluate(Code[0].X, Value, Message));
+        TestEqual(Case.Text, Value, Case.Expected);
+    }
+    TestTrue(TEXT("Nested blocks and mixed newlines"), FTavernScriptParser::Parse(
+        TEXT("x=1\r\nif x:\r\n    if x>0:\r        y=2\n    else:\n        y=3\nelse:\n    y=4\nz=5"), Code, Error));
+    for (int32 I = 0; I < Code.Num(); ++I)
+        if (Code[I].Opcode == ETavernOpcode::Jump || Code[I].Opcode == ETavernOpcode::JumpIfFalse)
+            TestTrue(TEXT("Forward jump in program bounds"), Code[I].JumpTarget > I && Code[I].JumpTarget <= Code.Num());
+    struct FBad { const TCHAR* Source; int32 Line; };
+    const FBad Bad[] = {
+        {TEXT("if 1\n    x=1"), 1}, {TEXT("if 1:"), 1}, {TEXT("if 1:\n\n"), 1},
+        {TEXT("if 1:\nx=1"), 1}, {TEXT("if 1:\n    x=1\nelse:"), 3},
+        {TEXT("else:\n    x=1"), 1}, {TEXT("if 1:\n    x=1\nelse\n    x=2"), 3},
+        {TEXT("if 1:\n    x=1\nelse x:\n    x=2"), 3},
+        {TEXT("if 1:\n    x=1\nelse:\n    x=2\nelse:\n    x=3"), 5},
+        {TEXT("if 1:\n        x=1"), 2}, {TEXT("if 1:\n  x=1"), 2},
+        {TEXT("    x=1"), 1}, {TEXT("if 1:\n\tx=1"), 2}, {TEXT("if 1:\n    \tx=1"), 2},
+        {TEXT("if 1:\n    if 1:\n        x=1\n      y=2"), 4},
+        {TEXT("if 1: x=1"), 1}, {TEXT("if 1:\n    x=1\ny=2\nelse:\n    x=3"), 4},
+        {TEXT("if 0:\n    x=(1+\nelse:\n    x=2"), 2},
+        {TEXT("if 1 < 2 < 3:\n    x=1"), 1}, {TEXT("if 1 = 2:\n    x=1"), 1},
+        {TEXT("if 1 ! 2:\n    x=1"), 1}, {TEXT("while 1:\n    x=1"), 1}
+    };
+    for (const FBad& Case : Bad)
+    {
+        TestFalse(Case.Source, FTavernScriptParser::Parse(Case.Source, Code, Error));
+        TestEqual(TEXT("Original syntax line"), Error.Line, Case.Line);
+        TestFalse(TEXT("Diagnostic"), Error.Message.IsEmpty());
+        TestTrue(TEXT("Atomic rejection"), Code.IsEmpty());
+    }
+    FString Deep;
+    for (int32 I = 0; I < FTavernScriptParser::MaxBlockDepth; ++I)
+        Deep += FString::ChrN(I * 4, ' ') + TEXT("if 1:\n");
+    const FString AtLimit = Deep + FString::ChrN(FTavernScriptParser::MaxBlockDepth * 4, ' ') + TEXT("x=1");
+    TestTrue(TEXT("Maximum nesting accepted"), FTavernScriptParser::Parse(AtLimit, Code, Error));
+    Deep += FString::ChrN(FTavernScriptParser::MaxBlockDepth * 4, ' ') + TEXT("if 1:\n")
+        + FString::ChrN((FTavernScriptParser::MaxBlockDepth + 1) * 4, ' ') + TEXT("x=1");
+    TestFalse(TEXT("Nesting overflow rejected"), FTavernScriptParser::Parse(Deep, Code, Error));
+    TestEqual(TEXT("Nesting error line"), Error.Line, FTavernScriptParser::MaxBlockDepth + 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTavernConditionsTest, "CodeTavern.Script.Conditions",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTavernConditionsTest::RunTest(const FString& Parameters)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    if (!TestNotNull(TEXT("World"), World)) return false;
+    ATavernRobot* Robot = World->SpawnActor<ATavernRobot>();
+    if (!TestNotNull(TEXT("Robot"), Robot)) { World->DestroyWorld(false); return false; }
+    UTavernScriptComponent* Script = NewObject<UTavernScriptComponent>(Robot);
+    Script->RegisterComponent();
+    Script->MaxOperationsPerTick = 1;
+    auto Tick = [&]() { Script->TickComponent(.016f, LEVELTICK_All, nullptr); };
+    auto Run = [&](const FString& Source)
+    {
+        const bool Started = Script->StartScript(Source, Robot);
+        TestTrue(TEXT("Program accepted"), Started);
+        // Bounded test driver, not a wait loop on navigation.
+        for (int32 I = 0; Started && I < 256 && Script->GetScriptResult().State == ETavernScriptState::Running; ++I) Tick();
+    };
+    auto Variable = [&](const TCHAR* Name, double Expected)
+    {
+        double Value = 0;
+        TestTrue(Name, Script->GetVariable(Name, Value));
+        TestEqual(Name, Value, Expected);
+    };
+    Run(TEXT("x=400\nif x>300:\n    y=1\nelse:\n    y=1/0\nx=0\nif x:\n    y=missing\nelse:\n    y=y+1\nif -2:\n    z=3\nif -0:\n    z=99"));
+    TestTrue(TEXT("Conditions complete"), Script->GetScriptResult().State == ETavernScriptState::Completed);
+    Variable(TEXT("y"), 2); Variable(TEXT("z"), 3);
+    TestEqual(TEXT("Only executed assignments counted"), Script->GetScriptResult().CompletedCommands, 5);
+    Run(TEXT("if 1:\n    if 0:\n        x=1\n    else:\n        x=2\nelse:\n    x=3\ny=4"));
+    Variable(TEXT("x"), 2); Variable(TEXT("y"), 4);
+    Run(TEXT("if 0:\n    if missing:\n        x=1/0\n    move(1,2)\nelse:\n    x=5"));
+    TestTrue(TEXT("Dead branch neither evaluates nor moves"), Script->GetScriptResult().State == ETavernScriptState::Completed);
+    Variable(TEXT("x"), 5);
+    Run(TEXT("x=1\nif missing:\n    x=2"));
+    TestTrue(TEXT("Unknown condition errors"), Script->GetScriptResult().State == ETavernScriptState::Error);
+    TestEqual(TEXT("Condition source line"), Script->GetScriptResult().Line, 2);
+    Run(TEXT("if 1/(2-2):\n    x=2"));
+    TestEqual(TEXT("Division condition source line"), Script->GetScriptResult().Line, 1);
+    TestTrue(TEXT("Division condition diagnosis"), Script->GetScriptResult().Message.Contains(TEXT("Division by zero")));
+    Run(TEXT("if 0:\n    x=2\nelse:\n    x=missing"));
+    TestEqual(TEXT("Selected branch error line"), Script->GetScriptResult().Line, 4);
+    TestFalse(TEXT("Syntax validated before movement"), Script->StartScript(TEXT("move(800,0)\nif 0:\n    x=("), Robot));
+    TestEqual(TEXT("No commands before syntax failure"), Script->GetScriptResult().CompletedCommands, 0);
+    TestTrue(TEXT("Budget program starts"), Script->StartScript(TEXT("if 0:\n    x=1\nelse:\n    x=2\ny=3"), Robot));
+    Tick();
+    double Value = 0;
+    TestFalse(TEXT("Condition consumes entire tick budget"), Script->GetVariable(TEXT("x"), Value));
+    Tick(); Variable(TEXT("x"), 2);
+    TestFalse(TEXT("Assignment consumes entire tick budget"), Script->GetVariable(TEXT("y"), Value));
+    Tick();
+    TestTrue(TEXT("Complete after join"), Script->GetScriptResult().State == ETavernScriptState::Completed);
+    TestTrue(TEXT("True branch starts"), Script->StartScript(TEXT("if 1:\n    x=1\nelse:\n    x=2\ny=3"), Robot));
+    Tick(); Tick(); Tick();
+    TestFalse(TEXT("Skip-else jump also consumes tick budget"), Script->GetVariable(TEXT("y"), Value));
+    Tick(); Variable(TEXT("y"), 3);
+    TestTrue(TEXT("Stop between branch and body starts"), Script->StartScript(TEXT("if 1:\n    x=1"), Robot));
+    Tick(); Script->StopScript(); Tick();
+    TestFalse(TEXT("Stopped branch cannot execute"), Script->GetVariable(TEXT("x"), Value));
+    Script->ResetScript();
+    TestTrue(TEXT("Reset after branch"), Script->GetScriptResult().State == ETavernScriptState::Idle);
     Script->DestroyComponent();
     World->DestroyWorld(false);
     return true;

@@ -2,7 +2,11 @@
 
 #include "CoreMinimal.h"
 
-enum class ETavernExpressionOp : uint8 { Number, Variable, Positive, Negative, Add, Subtract, Multiply, Divide };
+enum class ETavernExpressionOp : uint8
+{
+    Number, Variable, Positive, Negative, Add, Subtract, Multiply, Divide,
+    Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual
+};
 
 struct FTavernExpressionTerm
 {
