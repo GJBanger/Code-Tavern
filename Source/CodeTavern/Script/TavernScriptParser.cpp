@@ -90,8 +90,9 @@ namespace TavernSyntax
     class FParser
     {
     public:
-        FParser(const FString& Source, TArray<FTavernFunction>& InFunctions, FTavernParseError& InError)
-            : Lexer(Source), Error(InError), Functions(InFunctions) { Advance(); }
+        FParser(const FString& Source, TArray<FTavernFunction>& InFunctions, FTavernParseError& InError,
+            const FTavernCommandCatalog& InCommands)
+            : Lexer(Source), Error(InError), Functions(InFunctions), Commands(InCommands) { Advance(); }
         bool Parse(TArray<FTavernInstruction>& Out)
         {
             SkipBlankLines();
@@ -100,6 +101,14 @@ namespace TavernSyntax
             for (FTavernInstruction& Instruction : Out)
             {
                 if (Instruction.Opcode != ETavernOpcode::Call) continue;
+                if (const FTavernCommandSignature* Signature = Commands.Find(Instruction.Variable))
+                {
+                    if (Instruction.Arguments.Num() != Signature->Arguments.Num())
+                        return FailAt(Instruction.Line, FString::Printf(TEXT("Wrong argument count for %s: expected %d, got %d."),
+                            *Instruction.Variable, Signature->Arguments.Num(), Instruction.Arguments.Num()));
+                    Instruction.Opcode = ETavernOpcode::Command;
+                    continue;
+                }
                 for (int32 I = 0; I < Functions.Num(); ++I)
                     if (Functions[I].Name.Equals(Instruction.Variable, ESearchCase::CaseSensitive))
                     {
@@ -116,14 +125,14 @@ namespace TavernSyntax
         }
     private:
         bool FailAt(int32 Line, const FString& Message) { Error.Line = Line; Error.Message = Message; return false; }
-        static bool ValidName(const FToken& Name)
+        bool ValidName(const FToken& Name) const
         {
             const TCHAR* DeclarationKeywords[] = { TEXT("return"), TEXT("global"), TEXT("nonlocal"),
                 TEXT("class"), TEXT("break"), TEXT("continue") };
             for (const TCHAR* Word : DeclarationKeywords)
                 if (Name.Text.Equals(Word, ESearchCase::CaseSensitive)) return false;
             return Name.Kind == EToken::Identifier && Name.Text.Len() <= FTavernScriptParser::MaxIdentifierLength
-                && !Reserved(Name.Text) && !Name.Text.Equals(TEXT("move"), ESearchCase::CaseSensitive);
+                && !Reserved(Name.Text) && !Commands.Find(Name.Text);
         }
         bool Declaration(TArray<FTavernInstruction>& Out, int32 HeaderLine, int32 Depth)
         {
@@ -252,22 +261,13 @@ namespace TavernSyntax
                     continue;
                 }
                 if (Name.Equals(TEXT("else"), ESearchCase::CaseSensitive)) return Fail(TEXT("else has no matching if at this indentation."));
-                if (Name.Equals(TEXT("move"), ESearchCase::CaseSensitive))
-                {
-                    if (!Consume(EToken::Left, TEXT("Expected '(' after move."))) return false;
-                    if (!Expression(Instruction.X, 0)) return false;
-                    if (!Consume(EToken::Comma, TEXT("Expected ','."))) return false;
-                    if (!Expression(Instruction.Y, 0)) return false;
-                    if (!Consume(EToken::Right, TEXT("Expected ')'."))) return false;
-                }
-                else
                 {
                     if (Reserved(Name)) return Fail(TEXT("Reserved name cannot be assigned."));
                     Instruction.Variable = Name;
-                    if (Token.Kind == EToken::Left)
+                    if (Token.Kind == EToken::Left || Commands.Find(Name))
                     {
                         Instruction.Opcode = ETavernOpcode::Call;
-                        Advance();
+                        if (!Consume(EToken::Left, TEXT("Expected '(' after command name."))) return false;
                         if (Token.Kind != EToken::Right)
                         {
                             while (true)
@@ -339,7 +339,7 @@ namespace TavernSyntax
             }
             else if (Token.Kind == EToken::Identifier)
             {
-                if (Token.Text.Len() > FTavernScriptParser::MaxIdentifierLength || Reserved(Token.Text) || Token.Text.Equals(TEXT("move"), ESearchCase::CaseSensitive))
+                if (Token.Text.Len() > FTavernScriptParser::MaxIdentifierLength || Reserved(Token.Text) || Commands.Find(Token.Text))
                     return Fail(TEXT("Invalid variable name."));
                 if (!Emit(Out, ETavernExpressionOp::Variable, 0, Token.Text)) return false;
                 Advance();
@@ -372,6 +372,7 @@ namespace TavernSyntax
         FToken Token;
         FTavernParseError& Error;
         TArray<FTavernFunction>& Functions;
+        const FTavernCommandCatalog& Commands;
     };
 }
 
@@ -383,6 +384,12 @@ bool FTavernScriptParser::Parse(const FString& Source, TArray<FTavernInstruction
 
 bool FTavernScriptParser::Parse(const FString& Source, TArray<FTavernInstruction>& Out,
     TArray<FTavernFunction>& Functions, FTavernParseError& Error)
+{
+    return Parse(Source, Out, Functions, Error, FTavernCommandCatalog::Defaults());
+}
+
+bool FTavernScriptParser::Parse(const FString& Source, TArray<FTavernInstruction>& Out,
+    TArray<FTavernFunction>& Functions, FTavernParseError& Error, const FTavernCommandCatalog& Commands)
 {
     Out.Reset();
     Functions.Reset();
@@ -429,7 +436,7 @@ bool FTavernScriptParser::Parse(const FString& Source, TArray<FTavernInstruction
             bLeading = false;
         }
     }
-    TavernSyntax::FParser Parser(Source, Functions, Error);
+    TavernSyntax::FParser Parser(Source, Functions, Error, Commands);
     if (!Parser.Parse(Out)) { Out.Reset(); Functions.Reset(); return false; }
     return true;
 }

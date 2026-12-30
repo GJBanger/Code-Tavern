@@ -3,7 +3,6 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "TavernScriptParser.h"
-#include "../World/RobotControl.h"
 #include "TavernScriptComponent.generated.h"
 
 UENUM(BlueprintType)
@@ -28,6 +27,8 @@ struct CODETAVERN_API FTavernScriptResult
     int32 CallDepth = 0;
     UPROPERTY(BlueprintReadOnly, Category="Script")
     FString Message;
+    UPROPERTY(BlueprintReadOnly, Category="Script")
+    FString CommandErrorCode;
 };
 
 /** Single script owner of an IRobotControl target. All calls are game-thread only. */
@@ -38,6 +39,10 @@ class CODETAVERN_API UTavernScriptComponent : public UActorComponent
 public:
     UTavernScriptComponent();
     static constexpr int32 MaxCallDepth = 32;
+
+    // Native integration hook only. Default language exposes move; no automatic world discovery.
+    // Register only agreed contracts, before Start or after a terminal state. Providers are per executor.
+    bool RegisterWorldCommand(const FTavernCommandSignature& Signature, TSharedPtr<ITavernWorldCommand> Provider, FString& Error);
 
     // Null target uses the component's owner. Running scripts reject a second Start unchanged.
     UFUNCTION(BlueprintCallable, Category="Tavern|Script")
@@ -65,8 +70,9 @@ public:
 protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 private:
-    UFUNCTION()
-    void HandleMoveFinished(ERobotMoveOutcome Outcome);
+    void HandleCommandFinished(FTavernCommandResult Outcome);
+    void FailCommand(const FTavernCommandResult& Error);
+    void EnsureCommands();
     void DetachTarget();
     void Fail(const FString& Message);
     void Complete();
@@ -86,9 +92,12 @@ private:
     TArray<FTavernFunction> Functions;
     TArray<FCallFrame> CallStack;
     FTavernScriptEnvironment Environment;
+    TUniquePtr<FTavernCommandRegistry> CommandRegistry;
+    // Destroyed before the registry: cancellation must still have a live provider.
+    TUniquePtr<FTavernCommandDispatcher> CommandDispatcher;
     TWeakObjectPtr<UObject> Target;
     FTavernScriptResult Result;
     int32 NextInstruction = 0;
     int32 ActiveInstructionLimit = 100000;
-    bool bWaitingForMove = false;
+    bool bWaitingForCommand = false;
 };

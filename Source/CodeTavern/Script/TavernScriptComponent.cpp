@@ -1,5 +1,7 @@
 #include "TavernScriptComponent.h"
+#include "TavernMoveCommand.h"
 #include "GameFramework/Actor.h"
+#include "Engine/World.h"
 
 UTavernScriptComponent::UTavernScriptComponent()
 {
@@ -7,14 +9,34 @@ UTavernScriptComponent::UTavernScriptComponent()
     PrimaryComponentTick.bStartWithTickEnabled = false;
 }
 
+void UTavernScriptComponent::EnsureCommands()
+{
+    if (CommandRegistry) return;
+    CommandRegistry = MakeUnique<FTavernCommandRegistry>();
+    FString Error;
+    const bool bMoveRegistered = CommandRegistry->Register(FTavernCommandCatalog::MoveSignature(), MakeTavernMoveCommand(), Error);
+    checkf(bMoveRegistered, TEXT("Failed to register move: %s"), *Error);
+    CommandDispatcher = MakeUnique<FTavernCommandDispatcher>(*CommandRegistry);
+}
+
+bool UTavernScriptComponent::RegisterWorldCommand(const FTavernCommandSignature& Signature,
+    TSharedPtr<ITavernWorldCommand> Provider, FString& Error)
+{
+    check(IsInGameThread());
+    if (Result.State == ETavernScriptState::Running) { Error = TEXT("Cannot register commands while a script is running."); return false; }
+    EnsureCommands();
+    return CommandRegistry->Register(Signature, MoveTemp(Provider), Error);
+}
+
 bool UTavernScriptComponent::StartScript(const FString& Source, UObject* RobotTarget)
 {
     check(IsInGameThread());
     if (Result.State == ETavernScriptState::Running) return false;
     ResetScript();
+    EnsureCommands();
     ActiveInstructionLimit = FMath::Clamp(MaxInstructionsPerRun, 1, 1000000);
     FTavernParseError ParseError;
-    if (!FTavernScriptParser::Parse(Source, Program, Functions, ParseError))
+    if (!FTavernScriptParser::Parse(Source, Program, Functions, ParseError, CommandRegistry->GetCatalog()))
     {
         Result.Line = ParseError.Line;
         Fail(ParseError.Message);
@@ -27,7 +49,6 @@ bool UTavernScriptComponent::StartScript(const FString& Source, UObject* RobotTa
     if (!Robot) { Fail(TEXT("Target does not implement IRobotControl.")); return false; }
     if (!IsRegistered() || !GetWorld()) { Fail(TEXT("Script component must be registered in a world.")); return false; }
     Target = Object;
-    Robot->GetMoveFinishedDelegate().AddUniqueDynamic(this, &UTavernScriptComponent::HandleMoveFinished);
     Result.State = ETavernScriptState::Running;
     SetComponentTickEnabled(true);
     return true;
@@ -35,8 +56,7 @@ bool UTavernScriptComponent::StartScript(const FString& Source, UObject* RobotTa
 
 void UTavernScriptComponent::DetachTarget()
 {
-    if (IRobotControl* Robot = Cast<IRobotControl>(Target.Get()))
-        Robot->GetMoveFinishedDelegate().RemoveDynamic(this, &UTavernScriptComponent::HandleMoveFinished);
+    if (CommandDispatcher) CommandDispatcher->Cancel();
     Target.Reset();
 }
 
@@ -46,13 +66,9 @@ void UTavernScriptComponent::StopScript()
     if (Result.State != ETavernScriptState::Running) return;
     Result.State = ETavernScriptState::Stopped;
     ClearCallStack();
-    const bool bOwnedMove = bWaitingForMove;
-    bWaitingForMove = false;
-    UObject* Object = Target.Get();
+    bWaitingForCommand = false;
     DetachTarget();
     SetComponentTickEnabled(false);
-    if (bOwnedMove)
-        if (IRobotControl* Robot = Cast<IRobotControl>(Object)) Robot->StopRobot();
 }
 
 void UTavernScriptComponent::ResetScript()
@@ -61,7 +77,7 @@ void UTavernScriptComponent::ResetScript()
     StopScript();
     DetachTarget();
     SetComponentTickEnabled(false);
-    bWaitingForMove = false;
+    bWaitingForCommand = false;
     Program.Reset();
     Functions.Reset();
     ClearCallStack();
@@ -75,7 +91,7 @@ void UTavernScriptComponent::Fail(const FString& Message)
     Result.State = ETavernScriptState::Error;
     ClearCallStack();
     Result.Message = Message;
-    bWaitingForMove = false;
+    bWaitingForCommand = false;
     SetComponentTickEnabled(false);
     DetachTarget();
 }
@@ -114,13 +130,19 @@ bool UTavernScriptComponent::IsValidJumpTarget(int32 Index) const
     return Functions.IsValidIndex(FunctionIndex) && Index >= Functions[FunctionIndex].Entry && Index <= Functions[FunctionIndex].Exit;
 }
 
-void UTavernScriptComponent::HandleMoveFinished(ERobotMoveOutcome Outcome)
+void UTavernScriptComponent::FailCommand(const FTavernCommandResult& Error)
 {
-    if (Result.State != ETavernScriptState::Running || !bWaitingForMove) return;
-    bWaitingForMove = false;
-    if (Outcome != ERobotMoveOutcome::Reached)
+    Result.CommandErrorCode = LexToString(Error.Code);
+    Fail(Error.Message);
+}
+
+void UTavernScriptComponent::HandleCommandFinished(FTavernCommandResult Outcome)
+{
+    if (Result.State != ETavernScriptState::Running || !bWaitingForCommand) return;
+    bWaitingForCommand = false;
+    if (Outcome.Status != ETavernCommandStatus::Succeeded)
     {
-        Fail(Outcome == ERobotMoveOutcome::Stopped ? TEXT("Movement was stopped externally.") : TEXT("Movement failed."));
+        FailCommand(Outcome);
         return;
     }
     ++NextInstruction;
@@ -132,9 +154,8 @@ void UTavernScriptComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
     if (Result.State != ETavernScriptState::Running) return;
-    IRobotControl* Robot = Cast<IRobotControl>(Target.Get());
-    if (!Robot) { Fail(TEXT("Robot target was destroyed.")); return; }
-    if (bWaitingForMove) return;
+    if (!Target.IsValid()) { Fail(TEXT("Robot target was destroyed.")); return; }
+    if (bWaitingForCommand) return;
     const int32 Budget = FMath::Clamp(MaxOperationsPerTick, 1, 256);
     for (int32 Operations = 0; Operations < Budget && NextInstruction < Program.Num(); ++Operations)
     {
@@ -237,24 +258,34 @@ void UTavernScriptComponent::TickComponent(float DeltaTime, ELevelTick TickType,
             ++Result.CompletedCommands;
             break;
         }
-        case ETavernOpcode::Move:
+        case ETavernOpcode::Command:
         {
-            double X = 0, Y = 0;
-            FString Error;
-            if (!Evaluate(Instruction.X, X, Error) || !Evaluate(Instruction.Y, Y, Error))
+            TArray<double, TInlineAllocator<FTavernCommandCatalog::MaxArguments>> Arguments;
+            for (const FTavernExpression& Expression : Instruction.Arguments)
             {
-                Fail(Error);
+                double Value = 0;
+                FString Error;
+                if (!Evaluate(Expression, Value, Error)) { Fail(Error); return; }
+                Arguments.Add(Value);
+            }
+            FTavernCommandContext Context;
+            Context.Target = Target;
+            Context.World = GetWorld();
+            Context.SourceLine = Instruction.Line;
+            Context.FloorZ = FloorZ;
+            const FTavernCommandResult CommandResult = CommandDispatcher->Begin(Instruction.Variable, Arguments, Context,
+                [Weak = TWeakObjectPtr<UTavernScriptComponent>(this)](FTavernCommandResult Completion)
+                {
+                    if (UTavernScriptComponent* Script = Weak.Get()) Script->HandleCommandFinished(MoveTemp(Completion));
+                });
+            if (CommandResult.Status == ETavernCommandStatus::Pending)
+            {
+                bWaitingForCommand = true;
                 return;
             }
-            const ERobotMoveResult MoveResult = Robot->MoveToPoint(FVector(X, Y, FloorZ));
-            if (MoveResult == ERobotMoveResult::Started)
+            if (CommandResult.Status == ETavernCommandStatus::Failed)
             {
-                bWaitingForMove = true;
-                return;
-            }
-            if (MoveResult != ERobotMoveResult::AlreadyAtGoal)
-            {
-                Fail(FString::Printf(TEXT("move rejected: %s"), *UEnum::GetValueAsString(MoveResult)));
+                FailCommand(CommandResult);
                 return;
             }
             ++NextInstruction;

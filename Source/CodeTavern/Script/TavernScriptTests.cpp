@@ -20,7 +20,7 @@ bool FTavernParserTest::RunTest(const FString& Parameters)
         FTavernScriptEnvironment Environment;
         FString Message;
         double Value = 0;
-        TestTrue(TEXT("Evaluate literal"), Environment.Evaluate(Code[1].Y, Value, Message));
+        TestTrue(TEXT("Evaluate literal"), Environment.Evaluate(Code[1].Arguments[1], Value, Message));
         TestEqual(TEXT("Second y"), Value, 500.0);
         TestEqual(TEXT("Third line"), Code[2].Line, 3);
     }
@@ -31,7 +31,7 @@ bool FTavernParserTest::RunTest(const FString& Parameters)
         FTavernScriptEnvironment Environment;
         FString Message;
         double Value = 0;
-        TestTrue(TEXT("Evaluate signed fraction"), Environment.Evaluate(Code[0].X, Value, Message));
+        TestTrue(TEXT("Evaluate signed fraction"), Environment.Evaluate(Code[0].Arguments[0], Value, Message));
         TestEqual(TEXT("Signed fraction"), Value, -0.5);
         TestEqual(TEXT("CR line number"), Code[1].Line, 3);
     }
@@ -124,10 +124,10 @@ bool FTavernExpressionsTest::RunTest(const FString& Parameters)
     Evaluate(TEXT("x + X"), 402);
     TestTrue(TEXT("Expression compiled once"), FTavernScriptParser::Parse(TEXT("move(x + 1, 0)"), Code, Error));
     double Value = 0;
-    TestTrue(TEXT("First evaluation"), Environment.Evaluate(Code[0].X, Value, Message));
+    TestTrue(TEXT("First evaluation"), Environment.Evaluate(Code[0].Arguments[0], Value, Message));
     TestEqual(TEXT("Initial environment"), Value, 401.0);
     Environment.Assign(TEXT("x"), 800, Message);
-    TestTrue(TEXT("Reevaluation"), Environment.Evaluate(Code[0].X, Value, Message));
+    TestTrue(TEXT("Reevaluation"), Environment.Evaluate(Code[0].Arguments[0], Value, Message));
     TestEqual(TEXT("No parser substitution"), Value, 801.0);
     const TCHAR* RuntimeErrors[] = { TEXT("missing"), TEXT("1 / 0"), TEXT("1 / -0"), TEXT("1 / (2-2)") };
     for (const TCHAR* Text : RuntimeErrors)

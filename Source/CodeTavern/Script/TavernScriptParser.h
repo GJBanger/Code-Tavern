@@ -2,13 +2,14 @@
 
 #include "CoreMinimal.h"
 #include "TavernScriptExpression.h"
+#include "TavernWorldCommand.h"
 
 // Keep syntax and instructions independent of actors and navigation.
-enum class ETavernOpcode : uint8 { Move, Assign, JumpIfFalse, Jump, Call, FunctionEnter, FunctionExit };
+enum class ETavernOpcode : uint8 { Command, Assign, JumpIfFalse, Jump, Call, FunctionEnter, FunctionExit };
 
 struct FTavernInstruction
 {
-    ETavernOpcode Opcode = ETavernOpcode::Move;
+    ETavernOpcode Opcode = ETavernOpcode::Command;
     FTavernExpression X;
     FTavernExpression Y;
     FString Variable;
@@ -46,4 +47,6 @@ public:
     static bool Parse(const FString& Source, TArray<FTavernInstruction>& Out, FTavernParseError& Error);
     static bool Parse(const FString& Source, TArray<FTavernInstruction>& Out,
         TArray<FTavernFunction>& Functions, FTavernParseError& Error);
+    static bool Parse(const FString& Source, TArray<FTavernInstruction>& Out,
+        TArray<FTavernFunction>& Functions, FTavernParseError& Error, const FTavernCommandCatalog& Commands);
 };
