@@ -272,7 +272,7 @@ bool FTavernConditionsSyntaxTest::RunTest(const FString& Parameters)
         {TEXT("if 1: x=1"), 1}, {TEXT("if 1:\n    x=1\ny=2\nelse:\n    x=3"), 4},
         {TEXT("if 0:\n    x=(1+\nelse:\n    x=2"), 2},
         {TEXT("if 1 < 2 < 3:\n    x=1"), 1}, {TEXT("if 1 = 2:\n    x=1"), 1},
-        {TEXT("if 1 ! 2:\n    x=1"), 1}, {TEXT("while 1:\n    x=1"), 1}
+        {TEXT("if 1 ! 2:\n    x=1"), 1}, {TEXT("for 1:\n    x=1"), 1}
     };
     for (const FBad& Case : Bad)
     {

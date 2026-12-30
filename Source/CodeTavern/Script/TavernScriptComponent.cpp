@@ -12,6 +12,7 @@ bool UTavernScriptComponent::StartScript(const FString& Source, UObject* RobotTa
     check(IsInGameThread());
     if (Result.State == ETavernScriptState::Running) return false;
     ResetScript();
+    ActiveInstructionLimit = FMath::Clamp(MaxInstructionsPerRun, 1, 1000000);
     FTavernParseError ParseError;
     if (!FTavernScriptParser::Parse(Source, Program, ParseError))
     {
@@ -109,6 +110,12 @@ void UTavernScriptComponent::TickComponent(float DeltaTime, ELevelTick TickType,
     {
         const FTavernInstruction& Instruction = Program[NextInstruction];
         Result.Line = Instruction.Line;
+        if (Result.ExecutedInstructions >= ActiveInstructionLimit)
+        {
+            Fail(FString::Printf(TEXT("Total instruction limit exceeded (%d). Possible infinite loop."), ActiveInstructionLimit));
+            return;
+        }
+        ++Result.ExecutedInstructions;
         switch (Instruction.Opcode)
         {
         case ETavernOpcode::JumpIfFalse:

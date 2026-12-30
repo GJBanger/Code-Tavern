@@ -131,14 +131,26 @@ namespace TavernSyntax
                     return Fail(TEXT("Expected command or variable name (maximum 64 characters)."));
                 const FString Name = Token.Text;
                 Advance();
-                if (Name.Equals(TEXT("if"), ESearchCase::CaseSensitive))
+                const bool bWhile = Name.Equals(TEXT("while"), ESearchCase::CaseSensitive);
+                if (bWhile || Name.Equals(TEXT("if"), ESearchCase::CaseSensitive))
                 {
-                    if (Depth >= FTavernScriptParser::MaxBlockDepth) return Fail(TEXT("Conditional nesting limit exceeded (16)."));
+                    if (Depth >= FTavernScriptParser::MaxBlockDepth) return Fail(TEXT("Block nesting limit exceeded (16)."));
                     Instruction.Opcode = ETavernOpcode::JumpIfFalse;
-                    if (!Expression(Instruction.X, 0) || !Consume(EToken::Colon, TEXT("Expected ':' after if condition.")) || !EndLine()) return false;
+                    if (!Expression(Instruction.X, 0) || !Consume(EToken::Colon,
+                        bWhile ? TEXT("Expected ':' after while condition.") : TEXT("Expected ':' after if condition.")) || !EndLine()) return false;
                     const int32 Branch = Out.Num();
                     const int32 HeaderLine = Instruction.Line;
                     if (!Add(Out, MoveTemp(Instruction)) || !Body(Out, Indent + 4, Depth + 1, HeaderLine)) return false;
+                    if (bWhile)
+                    {
+                        FTavernInstruction BackEdge;
+                        BackEdge.Opcode = ETavernOpcode::Jump;
+                        BackEdge.Line = HeaderLine;
+                        BackEdge.JumpTarget = Branch;
+                        if (!Add(Out, MoveTemp(BackEdge))) return false;
+                        Out[Branch].JumpTarget = Out.Num();
+                        continue;
+                    }
                     if (Token.Kind == EToken::Identifier && Token.Indent == Indent && Token.Text.Equals(TEXT("else"), ESearchCase::CaseSensitive))
                     {
                         FTavernInstruction Jump;

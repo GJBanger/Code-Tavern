@@ -21,6 +21,9 @@ struct CODETAVERN_API FTavernScriptResult
     int32 Line = 0;
     UPROPERTY(BlueprintReadOnly, Category="Script")
     int32 CompletedCommands = 0;
+    // Dispatched instructions, including conditions, jumps and failed attempts; waiting costs nothing.
+    UPROPERTY(BlueprintReadOnly, Category="Script")
+    int32 ExecutedInstructions = 0;
     UPROPERTY(BlueprintReadOnly, Category="Script")
     FString Message;
 };
@@ -48,6 +51,9 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tavern|Script", meta=(ClampMin="1", ClampMax="256"))
     int32 MaxOperationsPerTick = 16;
+    // Snapshotted at StartScript; runtime clamp is enforced even for C++ callers.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tavern|Script", meta=(ClampMin="1", ClampMax="1000000"))
+    int32 MaxInstructionsPerRun = 100000;
     // move(x,y) addresses the XY floor plane in world centimetres.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Tavern|Script")
     double FloorZ = 0;
@@ -67,5 +73,6 @@ private:
     TWeakObjectPtr<UObject> Target;
     FTavernScriptResult Result;
     int32 NextInstruction = 0;
+    int32 ActiveInstructionLimit = 100000;
     bool bWaitingForMove = false;
 };
