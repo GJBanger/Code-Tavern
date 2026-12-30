@@ -18,7 +18,8 @@ bool FTavernScriptEnvironment::Assign(const FString& Name, double Value, FString
     return true;
 }
 
-bool FTavernScriptEnvironment::Evaluate(const FTavernExpression& Expression, double& Out, FString& Error) const
+bool FTavernScriptEnvironment::Evaluate(const FTavernExpression& Expression, double& Out, FString& Error,
+    const FTavernScriptEnvironment* Globals) const
 {
     Error.Reset();
     Out = 0;
@@ -33,7 +34,8 @@ bool FTavernScriptEnvironment::Evaluate(const FTavernExpression& Expression, dou
         {
         case ETavernExpressionOp::Number: Value = Term.Number; break;
         case ETavernExpressionOp::Variable:
-            if (!Find(Term.Name, Value)) return Fail(FString::Printf(TEXT("Unknown variable: %s"), *Term.Name));
+            if (!Find(Term.Name, Value) && !(Globals && Globals->Find(Term.Name, Value)))
+                return Fail(FString::Printf(TEXT("Unknown variable: %s"), *Term.Name));
             break;
         case ETavernExpressionOp::Positive:
         case ETavernExpressionOp::Negative:

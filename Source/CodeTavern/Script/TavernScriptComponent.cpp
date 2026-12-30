@@ -14,7 +14,7 @@ bool UTavernScriptComponent::StartScript(const FString& Source, UObject* RobotTa
     ResetScript();
     ActiveInstructionLimit = FMath::Clamp(MaxInstructionsPerRun, 1, 1000000);
     FTavernParseError ParseError;
-    if (!FTavernScriptParser::Parse(Source, Program, ParseError))
+    if (!FTavernScriptParser::Parse(Source, Program, Functions, ParseError))
     {
         Result.Line = ParseError.Line;
         Fail(ParseError.Message);
@@ -45,6 +45,7 @@ void UTavernScriptComponent::StopScript()
     check(IsInGameThread());
     if (Result.State != ETavernScriptState::Running) return;
     Result.State = ETavernScriptState::Stopped;
+    ClearCallStack();
     const bool bOwnedMove = bWaitingForMove;
     bWaitingForMove = false;
     UObject* Object = Target.Get();
@@ -62,6 +63,8 @@ void UTavernScriptComponent::ResetScript()
     SetComponentTickEnabled(false);
     bWaitingForMove = false;
     Program.Reset();
+    Functions.Reset();
+    ClearCallStack();
     Environment.Reset();
     NextInstruction = 0;
     Result = FTavernScriptResult();
@@ -70,6 +73,7 @@ void UTavernScriptComponent::ResetScript()
 void UTavernScriptComponent::Fail(const FString& Message)
 {
     Result.State = ETavernScriptState::Error;
+    ClearCallStack();
     Result.Message = Message;
     bWaitingForMove = false;
     SetComponentTickEnabled(false);
@@ -78,10 +82,36 @@ void UTavernScriptComponent::Fail(const FString& Message)
 
 void UTavernScriptComponent::Complete()
 {
+    if (!CallStack.IsEmpty()) { Fail(TEXT("Function execution left its body without an exit.")); return; }
     Result.State = ETavernScriptState::Completed;
     Result.Line = 0;
     SetComponentTickEnabled(false);
     DetachTarget();
+}
+
+void UTavernScriptComponent::ClearCallStack()
+{
+    CallStack.Reset();
+    Result.CallDepth = 0;
+}
+
+FTavernScriptEnvironment& UTavernScriptComponent::CurrentEnvironment()
+{
+    return CallStack.IsEmpty() ? Environment : CallStack.Last().Locals;
+}
+
+bool UTavernScriptComponent::Evaluate(const FTavernExpression& Expression, double& Value, FString& Error) const
+{
+    if (CallStack.IsEmpty()) return Environment.Evaluate(Expression, Value, Error);
+    return CallStack.Last().Locals.Evaluate(Expression, Value, Error, &Environment);
+}
+
+bool UTavernScriptComponent::IsValidJumpTarget(int32 Index) const
+{
+    if (Index < 0 || Index > Program.Num()) return false;
+    if (CallStack.IsEmpty()) return true;
+    const int32 FunctionIndex = CallStack.Last().FunctionIndex;
+    return Functions.IsValidIndex(FunctionIndex) && Index >= Functions[FunctionIndex].Entry && Index <= Functions[FunctionIndex].Exit;
 }
 
 void UTavernScriptComponent::HandleMoveFinished(ERobotMoveOutcome Outcome)
@@ -118,17 +148,73 @@ void UTavernScriptComponent::TickComponent(float DeltaTime, ELevelTick TickType,
         ++Result.ExecutedInstructions;
         switch (Instruction.Opcode)
         {
+        case ETavernOpcode::Call:
+        {
+            if (!Functions.IsValidIndex(Instruction.FunctionIndex)) { Fail(TEXT("Invalid function index.")); return; }
+            if (CallStack.Num() >= MaxCallDepth) { Fail(TEXT("Call stack depth limit exceeded (32).")); return; }
+            const FTavernFunction& Function = Functions[Instruction.FunctionIndex];
+            if (Function.Entry < 0 || Function.Exit >= Program.Num() || Function.Exit < Function.Entry
+                || Instruction.Arguments.Num() != Function.Parameters.Num())
+            {
+                Fail(TEXT("Invalid function signature or body."));
+                return;
+            }
+            FCallFrame Frame;
+            Frame.FunctionIndex = Instruction.FunctionIndex;
+            Frame.ReturnInstruction = NextInstruction + 1;
+            // All arguments resolve in the caller before any new parameter becomes visible.
+            for (int32 I = 0; I < Instruction.Arguments.Num(); ++I)
+            {
+                double Value = 0;
+                FString Error;
+                if (!Evaluate(Instruction.Arguments[I], Value, Error) || !Frame.Locals.Assign(Function.Parameters[I], Value, Error))
+                {
+                    Fail(Error);
+                    return;
+                }
+            }
+            CallStack.Add(MoveTemp(Frame));
+            Result.CallDepth = CallStack.Num();
+            NextInstruction = Function.Entry;
+            break;
+        }
+        case ETavernOpcode::FunctionEnter:
+        case ETavernOpcode::FunctionExit:
+        {
+            if (CallStack.IsEmpty() || CallStack.Last().FunctionIndex != Instruction.FunctionIndex
+                || !Functions.IsValidIndex(Instruction.FunctionIndex))
+            {
+                Fail(TEXT("Invalid function frame."));
+                return;
+            }
+            const FTavernFunction& Function = Functions[Instruction.FunctionIndex];
+            if (Instruction.Opcode == ETavernOpcode::FunctionEnter)
+            {
+                if (NextInstruction != Function.Entry) { Fail(TEXT("Invalid function entry.")); return; }
+                ++NextInstruction;
+            }
+            else
+            {
+                if (NextInstruction != Function.Exit) { Fail(TEXT("Invalid function exit.")); return; }
+                const int32 ReturnInstruction = CallStack.Last().ReturnInstruction;
+                CallStack.Pop(EAllowShrinking::No);
+                Result.CallDepth = CallStack.Num();
+                if (!IsValidJumpTarget(ReturnInstruction)) { Fail(TEXT("Invalid function continuation.")); return; }
+                NextInstruction = ReturnInstruction;
+            }
+            break;
+        }
         case ETavernOpcode::JumpIfFalse:
         case ETavernOpcode::Jump:
         {
-            if (Instruction.JumpTarget < 0 || Instruction.JumpTarget > Program.Num())
+            if (!IsValidJumpTarget(Instruction.JumpTarget))
             {
                 Fail(TEXT("Invalid control flow target."));
                 return;
             }
             double Condition = 0;
             FString Error;
-            if (Instruction.Opcode == ETavernOpcode::JumpIfFalse && !Environment.Evaluate(Instruction.X, Condition, Error))
+            if (Instruction.Opcode == ETavernOpcode::JumpIfFalse && !Evaluate(Instruction.X, Condition, Error))
             {
                 Fail(Error);
                 return;
@@ -142,7 +228,7 @@ void UTavernScriptComponent::TickComponent(float DeltaTime, ELevelTick TickType,
         {
             double Value = 0;
             FString Error;
-            if (!Environment.Evaluate(Instruction.X, Value, Error) || !Environment.Assign(Instruction.Variable, Value, Error))
+            if (!Evaluate(Instruction.X, Value, Error) || !CurrentEnvironment().Assign(Instruction.Variable, Value, Error))
             {
                 Fail(Error);
                 return;
@@ -155,7 +241,7 @@ void UTavernScriptComponent::TickComponent(float DeltaTime, ELevelTick TickType,
         {
             double X = 0, Y = 0;
             FString Error;
-            if (!Environment.Evaluate(Instruction.X, X, Error) || !Environment.Evaluate(Instruction.Y, Y, Error))
+            if (!Evaluate(Instruction.X, X, Error) || !Evaluate(Instruction.Y, Y, Error))
             {
                 Fail(Error);
                 return;

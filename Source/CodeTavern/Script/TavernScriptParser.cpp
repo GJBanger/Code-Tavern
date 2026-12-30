@@ -90,13 +90,91 @@ namespace TavernSyntax
     class FParser
     {
     public:
-        FParser(const FString& Source, FTavernParseError& InError) : Lexer(Source), Error(InError) { Advance(); }
+        FParser(const FString& Source, TArray<FTavernFunction>& InFunctions, FTavernParseError& InError)
+            : Lexer(Source), Error(InError), Functions(InFunctions) { Advance(); }
         bool Parse(TArray<FTavernInstruction>& Out)
         {
             SkipBlankLines();
-            return Block(Out, 0, 0);
+            if (!Block(Out, 0, 0)) return false;
+            // Resolve after parsing every declaration, including forward and recursive calls.
+            for (FTavernInstruction& Instruction : Out)
+            {
+                if (Instruction.Opcode != ETavernOpcode::Call) continue;
+                for (int32 I = 0; I < Functions.Num(); ++I)
+                    if (Functions[I].Name.Equals(Instruction.Variable, ESearchCase::CaseSensitive))
+                    {
+                        Instruction.FunctionIndex = I;
+                        break;
+                    }
+                if (!Functions.IsValidIndex(Instruction.FunctionIndex))
+                    return FailAt(Instruction.Line, FString::Printf(TEXT("Unknown function: %s"), *Instruction.Variable));
+                if (Instruction.Arguments.Num() != Functions[Instruction.FunctionIndex].Parameters.Num())
+                    return FailAt(Instruction.Line, FString::Printf(TEXT("Wrong argument count for %s: expected %d, got %d."),
+                        *Instruction.Variable, Functions[Instruction.FunctionIndex].Parameters.Num(), Instruction.Arguments.Num()));
+            }
+            return true;
         }
     private:
+        bool FailAt(int32 Line, const FString& Message) { Error.Line = Line; Error.Message = Message; return false; }
+        static bool ValidName(const FToken& Name)
+        {
+            const TCHAR* DeclarationKeywords[] = { TEXT("return"), TEXT("global"), TEXT("nonlocal"),
+                TEXT("class"), TEXT("break"), TEXT("continue") };
+            for (const TCHAR* Word : DeclarationKeywords)
+                if (Name.Text.Equals(Word, ESearchCase::CaseSensitive)) return false;
+            return Name.Kind == EToken::Identifier && Name.Text.Len() <= FTavernScriptParser::MaxIdentifierLength
+                && !Reserved(Name.Text) && !Name.Text.Equals(TEXT("move"), ESearchCase::CaseSensitive);
+        }
+        bool Declaration(TArray<FTavernInstruction>& Out, int32 HeaderLine, int32 Depth)
+        {
+            if (Depth != 0) return FailAt(HeaderLine, TEXT("Function declarations are allowed only at the top level."));
+            if (!ValidName(Token)) return Fail(TEXT("Invalid function name; built-in and reserved names cannot be redefined."));
+            FTavernFunction Function;
+            Function.Name = Token.Text;
+            Function.Line = HeaderLine;
+            for (const FTavernFunction& Existing : Functions)
+                if (Existing.Name.Equals(Function.Name, ESearchCase::CaseSensitive))
+                    return FailAt(HeaderLine, FString::Printf(TEXT("Duplicate function declaration: %s"), *Function.Name));
+            if (Functions.Num() >= FTavernScriptParser::MaxFunctions) return FailAt(HeaderLine, TEXT("Function limit exceeded (64)."));
+            Advance();
+            if (!Consume(EToken::Left, TEXT("Expected '(' after function name."))) return false;
+            if (Token.Kind != EToken::Right)
+            {
+                while (true)
+                {
+                    if (!ValidName(Token)) return Fail(TEXT("Invalid parameter name."));
+                    for (const FString& Parameter : Function.Parameters)
+                        if (Parameter.Equals(Token.Text, ESearchCase::CaseSensitive)) return Fail(TEXT("Duplicate parameter name."));
+                    if (Function.Parameters.Num() >= FTavernScriptParser::MaxParameters) return Fail(TEXT("Parameter limit exceeded (16)."));
+                    Function.Parameters.Add(Token.Text);
+                    Advance();
+                    if (Token.Kind != EToken::Comma) break;
+                    Advance();
+                }
+            }
+            if (!Consume(EToken::Right, TEXT("Expected ')' after parameters."))
+                || !Consume(EToken::Colon, TEXT("Expected ':' after function declaration.")) || !EndLine()) return false;
+            const int32 Skip = Out.Num();
+            FTavernInstruction Jump;
+            Jump.Opcode = ETavernOpcode::Jump;
+            Jump.Line = HeaderLine;
+            if (!Add(Out, MoveTemp(Jump))) return false;
+            Function.Entry = Out.Num();
+            const int32 Index = Functions.Add(MoveTemp(Function));
+            FTavernInstruction Enter;
+            Enter.Opcode = ETavernOpcode::FunctionEnter;
+            Enter.FunctionIndex = Index;
+            Enter.Line = HeaderLine;
+            if (!Add(Out, MoveTemp(Enter)) || !Body(Out, 4, 1, HeaderLine)) return false;
+            Functions[Index].Exit = Out.Num();
+            FTavernInstruction Exit;
+            Exit.Opcode = ETavernOpcode::FunctionExit;
+            Exit.FunctionIndex = Index;
+            Exit.Line = HeaderLine;
+            if (!Add(Out, MoveTemp(Exit))) return false;
+            Out[Skip].JumpTarget = Out.Num();
+            return true;
+        }
         void SkipBlankLines() { while (Token.Kind == EToken::Newline) Advance(); }
         bool EndLine()
         {
@@ -131,6 +209,11 @@ namespace TavernSyntax
                     return Fail(TEXT("Expected command or variable name (maximum 64 characters)."));
                 const FString Name = Token.Text;
                 Advance();
+                if (Name.Equals(TEXT("def"), ESearchCase::CaseSensitive))
+                {
+                    if (!Declaration(Out, Instruction.Line, Depth)) return false;
+                    continue;
+                }
                 const bool bWhile = Name.Equals(TEXT("while"), ESearchCase::CaseSensitive);
                 if (bWhile || Name.Equals(TEXT("if"), ESearchCase::CaseSensitive))
                 {
@@ -180,10 +263,31 @@ namespace TavernSyntax
                 else
                 {
                     if (Reserved(Name)) return Fail(TEXT("Reserved name cannot be assigned."));
-                    Instruction.Opcode = ETavernOpcode::Assign;
                     Instruction.Variable = Name;
-                    if (!Consume(EToken::Equal, TEXT("Expected '='; only lowercase move is a command."))) return false;
-                    if (!Expression(Instruction.X, 0)) return false;
+                    if (Token.Kind == EToken::Left)
+                    {
+                        Instruction.Opcode = ETavernOpcode::Call;
+                        Advance();
+                        if (Token.Kind != EToken::Right)
+                        {
+                            while (true)
+                            {
+                                if (Instruction.Arguments.Num() >= FTavernScriptParser::MaxParameters) return Fail(TEXT("Argument limit exceeded (16)."));
+                                FTavernExpression Argument;
+                                if (!Expression(Argument, 0)) return false;
+                                Instruction.Arguments.Add(MoveTemp(Argument));
+                                if (Token.Kind != EToken::Comma) break;
+                                Advance();
+                            }
+                        }
+                        if (!Consume(EToken::Right, TEXT("Expected ')' after arguments."))) return false;
+                    }
+                    else
+                    {
+                        Instruction.Opcode = ETavernOpcode::Assign;
+                        if (!Consume(EToken::Equal, TEXT("Expected assignment or function call."))) return false;
+                        if (!Expression(Instruction.X, 0)) return false;
+                    }
                 }
                 if (!Add(Out, MoveTemp(Instruction)) || !EndLine()) return false;
             }
@@ -267,12 +371,21 @@ namespace TavernSyntax
         FLexer Lexer;
         FToken Token;
         FTavernParseError& Error;
+        TArray<FTavernFunction>& Functions;
     };
 }
 
 bool FTavernScriptParser::Parse(const FString& Source, TArray<FTavernInstruction>& Out, FTavernParseError& Error)
 {
+    TArray<FTavernFunction> Functions;
+    return Parse(Source, Out, Functions, Error);
+}
+
+bool FTavernScriptParser::Parse(const FString& Source, TArray<FTavernInstruction>& Out,
+    TArray<FTavernFunction>& Functions, FTavernParseError& Error)
+{
     Out.Reset();
+    Functions.Reset();
     Error = {};
     if (Source.Len() > MaxSourceLength)
     {
@@ -316,7 +429,7 @@ bool FTavernScriptParser::Parse(const FString& Source, TArray<FTavernInstruction
             bLeading = false;
         }
     }
-    TavernSyntax::FParser Parser(Source, Error);
-    if (!Parser.Parse(Out)) { Out.Reset(); return false; }
+    TavernSyntax::FParser Parser(Source, Functions, Error);
+    if (!Parser.Parse(Out)) { Out.Reset(); Functions.Reset(); return false; }
     return true;
 }

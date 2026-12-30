@@ -31,7 +31,9 @@ public:
     void Reset() { Variables.Reset(); }
     bool Find(const FString& Name, double& Out) const;
     bool Assign(const FString& Name, double Value, FString& Error);
-    bool Evaluate(const FTavernExpression& Expression, double& Out, FString& Error) const;
+    // Only an explicit global fallback; caller frames are never searched.
+    bool Evaluate(const FTavernExpression& Expression, double& Out, FString& Error,
+        const FTavernScriptEnvironment* Globals = nullptr) const;
 private:
     struct FVariable { FString Name; double Value; };
     TArray<FVariable> Variables;

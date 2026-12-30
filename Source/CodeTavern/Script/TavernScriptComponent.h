@@ -25,6 +25,8 @@ struct CODETAVERN_API FTavernScriptResult
     UPROPERTY(BlueprintReadOnly, Category="Script")
     int32 ExecutedInstructions = 0;
     UPROPERTY(BlueprintReadOnly, Category="Script")
+    int32 CallDepth = 0;
+    UPROPERTY(BlueprintReadOnly, Category="Script")
     FString Message;
 };
 
@@ -35,6 +37,7 @@ class CODETAVERN_API UTavernScriptComponent : public UActorComponent
     GENERATED_BODY()
 public:
     UTavernScriptComponent();
+    static constexpr int32 MaxCallDepth = 32;
 
     // Null target uses the component's owner. Running scripts reject a second Start unchanged.
     UFUNCTION(BlueprintCallable, Category="Tavern|Script")
@@ -67,8 +70,21 @@ private:
     void DetachTarget();
     void Fail(const FString& Message);
     void Complete();
+    bool Evaluate(const FTavernExpression& Expression, double& Value, FString& Error) const;
+    FTavernScriptEnvironment& CurrentEnvironment();
+    bool IsValidJumpTarget(int32 Index) const;
+    void ClearCallStack();
+
+    struct FCallFrame
+    {
+        int32 FunctionIndex = INDEX_NONE;
+        int32 ReturnInstruction = INDEX_NONE;
+        FTavernScriptEnvironment Locals;
+    };
 
     TArray<FTavernInstruction> Program;
+    TArray<FTavernFunction> Functions;
+    TArray<FCallFrame> CallStack;
     FTavernScriptEnvironment Environment;
     TWeakObjectPtr<UObject> Target;
     FTavernScriptResult Result;
