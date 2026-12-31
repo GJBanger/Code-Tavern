@@ -92,6 +92,8 @@ private:
     bool bDraftInitialized = false;
     int32 LastProgramMessage = 0;
     TArray<FString> DisplayedPrograms;
+    FString DiagnosticSource;
+    int32 DiagnosticLine = 0;
     TArray<FString> ConsoleLines;
     FString LastDiagnostic;
     ETavernScriptState LastConsoleState = ETavernScriptState::Idle;

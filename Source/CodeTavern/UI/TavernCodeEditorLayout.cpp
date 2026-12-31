@@ -1,4 +1,5 @@
 #include "TavernCodeEditorWidget.h"
+#include "TavernCodeInput.h"
 #include "Blueprint/WidgetTree.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Components/Border.h"
@@ -32,7 +33,23 @@ void UTavernCodeEditorWidget::BuildNativeLayout()
     if (NativeRoot && WidgetTree->RootWidget == NativeRoot) return;
     // Reuse the five bound controls and their source text/event identities where available.
     // All changes affect this transient widget instance; the Blueprint template/package is never saved.
-    if (!CodeInput) CodeInput = WidgetTree->ConstructWidget<UMultiLineEditableTextBox>(UMultiLineEditableTextBox::StaticClass(), TEXT("CodeInput"));
+    if (!Cast<UTavernCodeInput>(CodeInput))
+    {
+        // Upgrade only the transient instance. Keep the public UMG field type, text and Blueprint event delegates.
+        UMultiLineEditableTextBox* Previous = CodeInput;
+        FString Source;
+        if (Previous)
+        {
+            Source = Previous->GetText().ToString();
+            Previous->RemoveFromParent();
+            Previous->Rename(*MakeUniqueObjectName(WidgetTree, Previous->GetClass(), TEXT("LegacyCodeInput")).ToString(),
+                WidgetTree, REN_DontCreateRedirectors | REN_DoNotDirty);
+        }
+        auto* Input = WidgetTree->ConstructWidget<UTavernCodeInput>(UTavernCodeInput::StaticClass(), TEXT("CodeInput"));
+        Input->SetText(FText::FromString(Source));
+        if (Previous) { Input->OnTextChanged = Previous->OnTextChanged; Input->OnTextCommitted = Previous->OnTextCommitted; }
+        CodeInput = Input;
+    }
     if (!RunButton) RunButton = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("RunButton"));
     if (!StopButton) StopButton = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("StopButton"));
     if (!StateText) StateText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("StateText"));
@@ -194,6 +211,7 @@ void UTavernCodeEditorWidget::BuildNativeLayout()
     CodeInput->SetForegroundColor(Color(TEXT("E6EDF7")));
     CodeInput->SetHintText(FText::FromString(TEXT("Write or paste your program here...")));
     CodeInput->SetAutoWrapText(false);
+    CodeInput->SetMargin(FMargin(64, 0, 0, 0)); // Reserved gutter inside the same text layout, never part of the source.
     UVerticalBoxSlot* CodeSlot = Column->AddChildToVerticalBox(CodeInput);
     CodeSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
     CodeSlot->SetPadding(FMargin(0, 0, 0, 12));

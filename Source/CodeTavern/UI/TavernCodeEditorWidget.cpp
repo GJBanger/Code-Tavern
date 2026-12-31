@@ -1,4 +1,5 @@
 #include "TavernCodeEditorWidget.h"
+#include "TavernCodeInput.h"
 #include "Components/Button.h"
 #include "Components/MultiLineEditableTextBox.h"
 #include "Components/TextBlock.h"
@@ -83,7 +84,12 @@ void UTavernCodeEditorWidget::HandleRunClicked()
     EnsureSession();
     bHasConsoleSnapshot = false;
     SyncDraft();
-    if (CodeInput) Session->RunSource(CodeInput->GetText().ToString());
+    if (CodeInput)
+    {
+        DiagnosticSource = CodeInput->GetText().ToString();
+        DiagnosticLine = 0;
+        Session->RunSource(DiagnosticSource);
+    }
     RefreshEditorView();
 }
 
@@ -111,6 +117,11 @@ void UTavernCodeEditorWidget::RefreshEditorView()
     if (RunButton) RunButton->SetIsEnabled(bLayoutValid && View.bCanRun);
     if (StopButton) StopButton->SetIsEnabled(View.bCanStop);
     RefreshPrograms();
+    if (auto* Input = Cast<UTavernCodeInput>(CodeInput))
+    {
+        DiagnosticLine = View.Result.State == ETavernScriptState::Error ? View.Result.Line : 0;
+        Input->SetErrorLine(Input->GetText().ToString().Equals(DiagnosticSource, ESearchCase::CaseSensitive) ? DiagnosticLine : 0);
+    }
 }
 
 void UTavernCodeEditorWidget::ClearConsole()
