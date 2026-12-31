@@ -3,6 +3,9 @@
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Components/Border.h"
 #include "Components/Button.h"
+#include "Components/EditableTextBox.h"
+#include "Components/Overlay.h"
+#include "Components/OverlaySlot.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
@@ -67,10 +70,10 @@ void UTavernCodeEditorWidget::BuildNativeLayout()
         Style.SetHovered(FSlateRoundedBoxBrush(Color(Hover), 6.f));
         Style.SetPressed(FSlateRoundedBoxBrush(Color(Normal), 6.f));
         Style.SetDisabled(FSlateRoundedBoxBrush(Color(TEXT("202A38")), 6.f));
-        Style.SetNormalPadding(FMargin(16, 8));
-        Style.SetPressedPadding(FMargin(16, 9, 16, 7));
+        Style.SetNormalPadding(FMargin(10, 4));
+        Style.SetPressedPadding(FMargin(10, 5, 10, 3));
         Control->SetStyle(Style);
-        Control->SetContent(Label(NAME_None, Text, 14, Foreground));
+        Control->SetContent(Label(NAME_None, Text, 12, Foreground));
     };
 
     UScaleBox* Scale = WidgetTree->ConstructWidget<UScaleBox>(UScaleBox::StaticClass(), TEXT("NativeEditorRoot"));
@@ -96,9 +99,8 @@ void UTavernCodeEditorWidget::BuildNativeLayout()
     UTextBlock* Title = Label(TEXT("EditorTitle"), TEXT("Code Tavern"), 24, TEXT("E6EDF7"));
     Title->SetFont(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"), 24));
     Column->AddChildToVerticalBox(Title)->SetPadding(FMargin(0, 0, 0, 2));
-    Column->AddChildToVerticalBox(Label(TEXT("EditorSubtitle"), TEXT("ROBOT WORKSPACE  /  pseudo-Python"), 10, TEXT("94A3B8")))->SetPadding(FMargin(0, 0, 0, 14));
     UHorizontalBox* Toolbar = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("EditorToolbar"));
-    Column->AddChildToVerticalBox(Toolbar)->SetPadding(FMargin(0, 0, 0, 14));
+    Column->AddChildToVerticalBox(Toolbar)->SetPadding(FMargin(0, 0, 0, 8));
     Button(RunButton, TEXT("Run"), TEXT("3ED6A0"), TEXT("68E8BA"), TEXT("081811"));
     Button(StopButton, TEXT("Stop"), TEXT("2A3547"), TEXT("3A485D"), TEXT("E6EDF7"));
     Toolbar->AddChildToHorizontalBox(RunButton)->SetPadding(FMargin(0, 0, 8, 0));
@@ -110,7 +112,67 @@ void UTavernCodeEditorWidget::BuildNativeLayout()
     StatusSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
     StatusSlot->SetHorizontalAlignment(HAlign_Right);
     StatusSlot->SetVerticalAlignment(VAlign_Center);
-    Column->AddChildToVerticalBox(Label(TEXT("ProgramLabel"), TEXT("PROGRAM   /   4 spaces per level"), 10, TEXT("94A3B8")))->SetPadding(FMargin(0, 0, 0, 6));
+    UHorizontalBox* Programs = WidgetTree->ConstructWidget<UHorizontalBox>();
+    Column->AddChildToVerticalBox(Programs)->SetPadding(FMargin(0, 0, 0, 4));
+    ProgramNameInput = WidgetTree->ConstructWidget<UEditableTextBox>(UEditableTextBox::StaticClass(), TEXT("ProgramNameInput"));
+    // Slate fades native hint text to 35% alpha. Use a presentation-only overlay for an exact, readable color.
+    ProgramNameInput->SetHintText(FText::GetEmpty());
+    FEditableTextBoxStyle NameStyle = ProgramNameInput->WidgetStyle;
+    NameStyle.SetBackgroundImageNormal(FSlateRoundedBoxBrush(Color(TEXT("0B111A")), 4.f));
+    NameStyle.SetBackgroundImageHovered(NameStyle.BackgroundImageNormal);
+    NameStyle.SetBackgroundImageFocused(NameStyle.BackgroundImageNormal);
+    NameStyle.SetBackgroundImageReadOnly(NameStyle.BackgroundImageNormal);
+    NameStyle.SetForegroundColor(Color(TEXT("FFFFFF")));
+    NameStyle.SetReadOnlyForegroundColor(Color(TEXT("FFFFFF")));
+    NameStyle.SetFocusedForegroundColor(Color(TEXT("FFFFFF")));
+    NameStyle.SetTextStyle(FTextBlockStyle().SetFont(FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), 12))
+        .SetColorAndOpacity(Color(TEXT("FFFFFF"))));
+    ProgramNameInput->SetWidgetStyle(NameStyle);
+    UOverlay* NameField = WidgetTree->ConstructWidget<UOverlay>();
+    Programs->AddChildToHorizontalBox(NameField)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+    NameField->AddChildToOverlay(ProgramNameInput)->SetHorizontalAlignment(HAlign_Fill);
+    UTextBlock* NameHint = Label(TEXT("ProgramNameHint"), TEXT("Program name"), 12, TEXT("CBD5E1"));
+    NameHint->VisibilityDelegate.BindUFunction(this, GET_FUNCTION_NAME_CHECKED(UTavernCodeEditorWidget, GetProgramNameHintVisibility));
+    UOverlaySlot* HintSlot = NameField->AddChildToOverlay(NameHint);
+    HintSlot->SetPadding(NameStyle.Padding);
+    HintSlot->SetVerticalAlignment(VAlign_Center);
+    auto ProgramButton = [&](const TCHAR* Name, const TCHAR* Text)
+    {
+        UButton* B = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), Name);
+        Button(B, Text, TEXT("2A3547"), TEXT("3A485D"), TEXT("E6EDF7"));
+        Programs->AddChildToHorizontalBox(B)->SetPadding(FMargin(4, 0, 0, 0));
+        return B;
+    };
+    SaveButton = ProgramButton(TEXT("SaveButton"), TEXT("Save"));
+    LoadButton = ProgramButton(TEXT("LoadButton"), TEXT("Load"));
+    NewButton = ProgramButton(TEXT("NewButton"), TEXT("New"));
+    ProgramList = WidgetTree->ConstructWidget<UComboBoxString>(UComboBoxString::StaticClass(), TEXT("ProgramList"));
+    ProgramList->OnGenerateWidgetEvent.BindDynamic(this, &UTavernCodeEditorWidget::MakeProgramOption);
+    FComboBoxStyle ComboStyle = ProgramList->GetWidgetStyle();
+    ComboStyle.ComboButtonStyle.ButtonStyle.SetNormal(FSlateRoundedBoxBrush(Color(TEXT("202A39")), 4.f));
+    ComboStyle.ComboButtonStyle.ButtonStyle.SetHovered(FSlateRoundedBoxBrush(Color(TEXT("303E52")), 4.f));
+    ComboStyle.ComboButtonStyle.MenuBorderBrush = FSlateRoundedBoxBrush(Color(TEXT("202A39")), 4.f);
+    ComboStyle.ComboButtonStyle.ButtonStyle.SetNormalPadding(FMargin(6, 3));
+    ProgramList->SetWidgetStyle(ComboStyle);
+    ProgramList->SetToolTipText(FText::FromString(TEXT("Select a saved program to load. Load retries reading the library when no program is selected.")));
+    Column->AddChildToVerticalBox(ProgramList)->SetPadding(FMargin(0, 0, 0, 4));
+    UVerticalBox* Confirmation = WidgetTree->ConstructWidget<UVerticalBox>();
+    ConfirmationPanel = Confirmation;
+    Column->AddChildToVerticalBox(Confirmation);
+    ConfirmationText = Label(TEXT("ConfirmationText"), TEXT(""), 12, TEXT("F4C36B"));
+    ConfirmationText->SetAutoWrapText(true);
+    Confirmation->AddChildToVerticalBox(ConfirmationText);
+    UHorizontalBox* Actions = WidgetTree->ConstructWidget<UHorizontalBox>();
+    Confirmation->AddChildToVerticalBox(Actions)->SetPadding(FMargin(0, 4, 0, 4));
+    ConfirmButton = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("ConfirmButton"));
+    CancelButton = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("CancelButton"));
+    Button(ConfirmButton, TEXT("Confirm"), TEXT("72562B"), TEXT("94703A"), TEXT("FFFFFF"));
+    Button(CancelButton, TEXT("Cancel"), TEXT("2A3547"), TEXT("3A485D"), TEXT("E6EDF7"));
+    Actions->AddChildToHorizontalBox(ConfirmButton)->SetPadding(FMargin(0, 0, 6, 0));
+    Actions->AddChildToHorizontalBox(CancelButton);
+    Confirmation->SetVisibility(ESlateVisibility::Collapsed);
+    ProgramLabel = Label(TEXT("ProgramLabel"), TEXT("PROGRAM"), 10, TEXT("94A3B8"));
+    Column->AddChildToVerticalBox(ProgramLabel)->SetPadding(FMargin(0, 0, 0, 4));
 
     TSharedRef<FCompositeFont> MonoFont = MakeShared<FCompositeFont>(FName(TEXT("Mono")),
         FPaths::EngineContentDir() / TEXT("Slate/Fonts/DroidSansMono.ttf"), EFontHinting::Default, EFontLoadingPolicy::LazyLoad);
@@ -144,7 +206,7 @@ void UTavernCodeEditorWidget::BuildNativeLayout()
     Button(ClearButton, TEXT("Clear"), TEXT("202A39"), TEXT("303E52"), TEXT("B8C7DA"));
     ConsoleHeader->AddChildToHorizontalBox(ClearButton);
     USizeBox* ConsoleSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("ConsoleSize"));
-    ConsoleSize->SetHeightOverride(152);
+    ConsoleSize->SetHeightOverride(140);
     Column->AddChildToVerticalBox(ConsoleSize);
     UBorder* Console = Surface(TEXT("ConsolePanel"), TEXT("0B111A"), 6.f, FMargin(10));
     ConsoleSize->SetContent(Console);

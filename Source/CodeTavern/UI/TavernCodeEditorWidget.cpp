@@ -4,9 +4,11 @@
 #include "Components/TextBlock.h"
 #include "Components/ScrollBox.h"
 #include "Components/Border.h"
+#include "Components/EditableTextBox.h"
 #include "Blueprint/WidgetTree.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
+#include "Styling/CoreStyle.h"
 
 void UTavernCodeEditorWidget::EnsureSession()
 {
@@ -33,6 +35,21 @@ void UTavernCodeEditorWidget::NativeConstruct()
 {
     Super::NativeConstruct();
     EnsureSession();
+    if (!bDraftInitialized)
+    {
+        Session->UpdateDraft(FString(), CodeInput ? CodeInput->GetText().ToString() : FString());
+        bDraftInitialized = true;
+    }
+    else SyncDraft(); // Programmatic UMG SetText does not broadcast OnTextChanged; retain it across Slate rebuilds.
+    Session->InitializeProgramLibrary();
+    if (CodeInput) CodeInput->OnTextChanged.AddUniqueDynamic(this, &UTavernCodeEditorWidget::HandleDraftChanged);
+    if (ProgramNameInput) ProgramNameInput->OnTextChanged.AddUniqueDynamic(this, &UTavernCodeEditorWidget::HandleNameChanged);
+    if (ProgramList) ProgramList->OnSelectionChanged.AddUniqueDynamic(this, &UTavernCodeEditorWidget::HandleSelection);
+    if (SaveButton) SaveButton->OnClicked.AddUniqueDynamic(this, &UTavernCodeEditorWidget::HandleSave);
+    if (LoadButton) LoadButton->OnClicked.AddUniqueDynamic(this, &UTavernCodeEditorWidget::HandleLoad);
+    if (NewButton) NewButton->OnClicked.AddUniqueDynamic(this, &UTavernCodeEditorWidget::HandleNew);
+    if (ConfirmButton) ConfirmButton->OnClicked.AddUniqueDynamic(this, &UTavernCodeEditorWidget::HandleConfirm);
+    if (CancelButton) CancelButton->OnClicked.AddUniqueDynamic(this, &UTavernCodeEditorWidget::HandleCancel);
     if (RunButton) RunButton->OnClicked.AddUniqueDynamic(this, &UTavernCodeEditorWidget::HandleRunClicked);
     if (StopButton) StopButton->OnClicked.AddUniqueDynamic(this, &UTavernCodeEditorWidget::HandleStopClicked);
     if (ClearButton) ClearButton->OnClicked.AddUniqueDynamic(this, &UTavernCodeEditorWidget::ClearConsole);
@@ -49,6 +66,14 @@ void UTavernCodeEditorWidget::NativeDestruct()
     if (RunButton) RunButton->OnClicked.RemoveDynamic(this, &UTavernCodeEditorWidget::HandleRunClicked);
     if (StopButton) StopButton->OnClicked.RemoveDynamic(this, &UTavernCodeEditorWidget::HandleStopClicked);
     if (ClearButton) ClearButton->OnClicked.RemoveDynamic(this, &UTavernCodeEditorWidget::ClearConsole);
+    if (CodeInput) CodeInput->OnTextChanged.RemoveDynamic(this, &UTavernCodeEditorWidget::HandleDraftChanged);
+    if (ProgramNameInput) ProgramNameInput->OnTextChanged.RemoveDynamic(this, &UTavernCodeEditorWidget::HandleNameChanged);
+    if (ProgramList) ProgramList->OnSelectionChanged.RemoveDynamic(this, &UTavernCodeEditorWidget::HandleSelection);
+    if (SaveButton) SaveButton->OnClicked.RemoveDynamic(this, &UTavernCodeEditorWidget::HandleSave);
+    if (LoadButton) LoadButton->OnClicked.RemoveDynamic(this, &UTavernCodeEditorWidget::HandleLoad);
+    if (NewButton) NewButton->OnClicked.RemoveDynamic(this, &UTavernCodeEditorWidget::HandleNew);
+    if (ConfirmButton) ConfirmButton->OnClicked.RemoveDynamic(this, &UTavernCodeEditorWidget::HandleConfirm);
+    if (CancelButton) CancelButton->OnClicked.RemoveDynamic(this, &UTavernCodeEditorWidget::HandleCancel);
     // Removing a view is not an implicit command to stop another caller's program.
     Super::NativeDestruct();
 }
@@ -57,6 +82,7 @@ void UTavernCodeEditorWidget::HandleRunClicked()
 {
     EnsureSession();
     bHasConsoleSnapshot = false;
+    SyncDraft();
     if (CodeInput) Session->RunSource(CodeInput->GetText().ToString());
     RefreshEditorView();
 }
@@ -84,7 +110,7 @@ void UTavernCodeEditorWidget::RefreshEditorView()
     const bool bLayoutValid = CodeInput && RunButton && StopButton && StateText && DiagnosticText;
     if (RunButton) RunButton->SetIsEnabled(bLayoutValid && View.bCanRun);
     if (StopButton) StopButton->SetIsEnabled(View.bCanStop);
-    if (CodeInput) CodeInput->SetIsReadOnly(View.Result.State == ETavernScriptState::Running);
+    RefreshPrograms();
 }
 
 void UTavernCodeEditorWidget::ClearConsole()
@@ -95,6 +121,7 @@ void UTavernCodeEditorWidget::ClearConsole()
     const FTavernCodeEditorView View = Session->GetView();
     LastConsoleState = View.Result.State;
     LastDiagnostic = View.DiagnosticText.ToString();
+    LastProgramMessage = Session->GetProgramMessageSerial();
     if (DiagnosticText) DiagnosticText->SetText(FText::GetEmpty());
 }
 
@@ -118,6 +145,12 @@ void UTavernCodeEditorWidget::UpdateConsole(const FTavernCodeEditorView& View)
     }
     // The session is the sole owner of error/line formatting. The view only records its text.
     FString Entry = FString::Printf(TEXT("[%s] %s"), *View.StateText.ToString(), *Message);
+    AppendConsole(MoveTemp(Entry));
+}
+
+void UTavernCodeEditorWidget::AppendConsole(FString Entry)
+{
+    if (!DiagnosticText) return;
     if (Entry.Len() > 4096) Entry = Entry.Left(4093) + TEXT("...");
     ConsoleLines.Add(MoveTemp(Entry));
     int32 Characters = 0;
@@ -129,9 +162,102 @@ void UTavernCodeEditorWidget::UpdateConsole(const FTavernCodeEditorView& View)
     }
     DiagnosticText->SetVisibility(ESlateVisibility::Visible);
     DiagnosticText->SetRenderOpacity(1);
-    DiagnosticText->SetColorAndOpacity(View.Result.State == ETavernScriptState::Error
+    DiagnosticText->SetColorAndOpacity(Session->GetView().Result.State == ETavernScriptState::Error
         ? FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("FFB4A9")))
         : FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("B8C7DA"))));
     DiagnosticText->SetText(FText::FromString(FString::Join(ConsoleLines, TEXT("\n\n"))));
     if (ConsoleScroll) ConsoleScroll->ScrollToEnd();
+}
+
+void UTavernCodeEditorWidget::SyncDraft()
+{
+    if (bUpdatingDraft) return;
+    Session->UpdateDraft(ProgramNameInput ? ProgramNameInput->GetText().ToString() : Session->GetDraftName(),
+        CodeInput ? CodeInput->GetText().ToString() : Session->GetDraftSource());
+}
+
+void UTavernCodeEditorWidget::HandleDraftChanged(const FText& Text)
+{
+    if (bUpdatingDraft) return;
+    // Consume the event value directly; preserve all source characters.
+    Session->UpdateDraft(Session->GetDraftName(), Text.ToString());
+    RefreshEditorView();
+}
+void UTavernCodeEditorWidget::HandleNameChanged(const FText& Text)
+{
+    if (bUpdatingDraft) return;
+    Session->UpdateDraft(Text.ToString(), Session->GetDraftSource());
+    RefreshEditorView();
+}
+void UTavernCodeEditorWidget::HandleSave() { SyncDraft(); Session->RequestSave(); RefreshEditorView(); }
+void UTavernCodeEditorWidget::HandleLoad()
+{
+    SyncDraft();
+    if (ProgramList && !ProgramList->GetSelectedOption().IsEmpty()) Session->RequestLoad(ProgramList->GetSelectedOption());
+    else Session->ReloadPrograms();
+    RefreshEditorView();
+}
+void UTavernCodeEditorWidget::HandleNew() { SyncDraft(); Session->RequestNew(); RefreshEditorView(); }
+void UTavernCodeEditorWidget::HandleConfirm() { Session->ConfirmProgramAction(); RefreshEditorView(); }
+void UTavernCodeEditorWidget::HandleCancel() { Session->CancelProgramAction(); RefreshEditorView(); }
+void UTavernCodeEditorWidget::HandleSelection(FString Name, ESelectInfo::Type SelectionType)
+{
+    if (bUpdatingDraft || Name.IsEmpty()) return;
+    SyncDraft(); Session->RequestLoad(Name); RefreshEditorView();
+}
+
+void UTavernCodeEditorWidget::RefreshPrograms()
+{
+    if (!bDraftInitialized) return; // InitializeEditor may precede TakeWidget/NativeConstruct.
+    const FTavernProgramEditorView View = Session->GetProgramView();
+    TGuardValue<bool> Guard(bUpdatingDraft, true);
+    if (CodeInput)
+    {
+        if (!CodeInput->GetText().ToString().Equals(Session->GetDraftSource(), ESearchCase::CaseSensitive))
+            CodeInput->SetText(FText::FromString(Session->GetDraftSource()));
+        CodeInput->SetIsReadOnly(View.bSourceLocked);
+    }
+    if (ProgramNameInput)
+    {
+        if (!ProgramNameInput->GetText().ToString().Equals(Session->GetDraftName(), ESearchCase::CaseSensitive))
+            ProgramNameInput->SetText(FText::FromString(Session->GetDraftName()));
+        ProgramNameInput->SetIsReadOnly(View.bSourceLocked);
+    }
+    if (ProgramList)
+    {
+        if (DisplayedPrograms != View.Names)
+        {
+            DisplayedPrograms = View.Names; ProgramList->ClearOptions();
+            for (const FString& Name : DisplayedPrograms) ProgramList->AddOption(Name);
+        }
+        if (!View.LoadedName.IsEmpty()) ProgramList->SetSelectedOption(View.LoadedName);
+        else ProgramList->ClearSelection();
+        ProgramList->SetIsEnabled(!View.bSourceLocked);
+    }
+    if (SaveButton) SaveButton->SetIsEnabled(View.bCanSave);
+    if (LoadButton) LoadButton->SetIsEnabled(View.bCanLoad);
+    if (NewButton) NewButton->SetIsEnabled(View.bCanNew);
+    if (ConfirmationPanel) ConfirmationPanel->SetVisibility(View.bPending ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    if (ConfirmationText) ConfirmationText->SetText(View.Confirmation);
+    if (ProgramLabel) ProgramLabel->SetText(FText::FromString(View.bDirty ? TEXT("PROGRAM  /  unsaved changes") : TEXT("PROGRAM  /  saved or empty")));
+    if (LastProgramMessage != Session->GetProgramMessageSerial())
+    {
+        LastProgramMessage = Session->GetProgramMessageSerial();
+        AppendConsole(FString::Printf(TEXT("[Programs%s] %s"), Session->IsProgramMessageError() ? TEXT(" / Error") : TEXT(""), *Session->GetProgramMessage()));
+    }
+}
+
+UWidget* UTavernCodeEditorWidget::MakeProgramOption(FString Name)
+{
+    UTextBlock* Label = WidgetTree->ConstructWidget<UTextBlock>();
+    Label->SetText(FText::FromString(Name));
+    Label->SetFont(FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), 12));
+    Label->SetColorAndOpacity(FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("E6EDF7"))));
+    return Label;
+}
+
+ESlateVisibility UTavernCodeEditorWidget::GetProgramNameHintVisibility() const
+{
+    return ProgramNameInput && ProgramNameInput->GetText().IsEmpty()
+        ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
 }
