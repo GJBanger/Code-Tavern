@@ -57,7 +57,7 @@ void UTavernCodeEditorWidget::NativeConstruct()
     if (UWorld* World = GetWorld())
         World->GetTimerManager().SetTimer(RefreshTimer, this, &UTavernCodeEditorWidget::RefreshEditorView, .1f, true);
     if (!CodeInput || !RunButton || !StopButton || !StateText || !DiagnosticText)
-        UE_LOG(LogTemp, Warning, TEXT("Code editor: create all required BindWidget controls; see STAGE_3_2_EDITOR.md."));
+        UE_LOG(LogTemp, Warning, TEXT("Code editor: required controls are missing. Check the native layout or Widget Blueprint bindings for CodeInput, RunButton, StopButton, StateText and DiagnosticText."));
     RefreshEditorView();
     if (!PreferencesLoadError.IsEmpty()) { AppendConsole(TEXT("[Settings / Error] ") + PreferencesLoadError); PreferencesLoadError.Reset(); }
 }
