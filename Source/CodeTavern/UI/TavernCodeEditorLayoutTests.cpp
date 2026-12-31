@@ -38,6 +38,8 @@ struct FFixture
         Widget.Reset(CreateWidget<UTavernCodeEditorWidget>(World, Class));
         if (Widget.IsValid())
         {
+            Widget->SetPreferencesPersistenceEnabled(false);
+            Widget->ApplyWindowPreferences(FTavernEditorPreferences()); // Explicit baseline, independent of player settings.
             Widget->InitializeEditor(Script, Robot.Get());
             Slate = Widget->TakeWidget();
         }

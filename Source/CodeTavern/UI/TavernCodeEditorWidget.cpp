@@ -59,10 +59,12 @@ void UTavernCodeEditorWidget::NativeConstruct()
     if (!CodeInput || !RunButton || !StopButton || !StateText || !DiagnosticText)
         UE_LOG(LogTemp, Warning, TEXT("Code editor: create all required BindWidget controls; see STAGE_3_2_EDITOR.md."));
     RefreshEditorView();
+    if (!PreferencesLoadError.IsEmpty()) { AppendConsole(TEXT("[Settings / Error] ") + PreferencesLoadError); PreferencesLoadError.Reset(); }
 }
 
 void UTavernCodeEditorWidget::NativeDestruct()
 {
+    FinishWindowAction(); SavePreferences();
     if (UWorld* World = GetWorld()) World->GetTimerManager().ClearTimer(RefreshTimer);
     if (RunButton) RunButton->OnClicked.RemoveDynamic(this, &UTavernCodeEditorWidget::HandleRunClicked);
     if (StopButton) StopButton->OnClicked.RemoveDynamic(this, &UTavernCodeEditorWidget::HandleStopClicked);
@@ -107,16 +109,16 @@ void UTavernCodeEditorWidget::RefreshEditorView()
     if (StateText) StateText->SetText(View.StateText);
     if (NativeRoot && bUseNativeLayout) UpdateConsole(View);
     else if (DiagnosticText) DiagnosticText->SetText(View.DiagnosticText);
-    const FLinearColor StatusColor = View.Result.State == ETavernScriptState::Error
-        ? FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("FFB4A9")))
-        : View.Result.State == ETavernScriptState::Running ? FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("F4C36B")))
-        : View.Result.State == ETavernScriptState::Completed ? FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("75D7B0")))
-        : FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("AAB9CC")));
+    const auto Palette = FTavernEditorPalette::Get(Preferences.bLight);
+    const FLinearColor StatusColor = View.Result.State == ETavernScriptState::Error ? Palette.Error
+        : View.Result.State == ETavernScriptState::Running ? Palette.Warning
+        : View.Result.State == ETavernScriptState::Completed ? Palette.Success : Palette.Muted;
     if (StateText) StateText->SetColorAndOpacity(StatusColor);
     const bool bLayoutValid = CodeInput && RunButton && StopButton && StateText && DiagnosticText;
     if (RunButton) RunButton->SetIsEnabled(bLayoutValid && View.bCanRun);
     if (StopButton) StopButton->SetIsEnabled(View.bCanStop);
     RefreshPrograms();
+    ArrangeWindow();
     if (auto* Input = Cast<UTavernCodeInput>(CodeInput))
     {
         DiagnosticLine = View.Result.State == ETavernScriptState::Error ? View.Result.Line : 0;
@@ -173,9 +175,8 @@ void UTavernCodeEditorWidget::AppendConsole(FString Entry)
     }
     DiagnosticText->SetVisibility(ESlateVisibility::Visible);
     DiagnosticText->SetRenderOpacity(1);
-    DiagnosticText->SetColorAndOpacity(Session->GetView().Result.State == ETavernScriptState::Error
-        ? FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("FFB4A9")))
-        : FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("B8C7DA"))));
+    const auto Palette = FTavernEditorPalette::Get(Preferences.bLight);
+    DiagnosticText->SetColorAndOpacity(Session->GetView().Result.State == ETavernScriptState::Error ? Palette.Error : Palette.Muted);
     DiagnosticText->SetText(FText::FromString(FString::Join(ConsoleLines, TEXT("\n\n"))));
     if (ConsoleScroll) ConsoleScroll->ScrollToEnd();
 }
@@ -263,7 +264,9 @@ UWidget* UTavernCodeEditorWidget::MakeProgramOption(FString Name)
     UTextBlock* Label = WidgetTree->ConstructWidget<UTextBlock>();
     Label->SetText(FText::FromString(Name));
     Label->SetFont(FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), 12));
-    Label->SetColorAndOpacity(FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("E6EDF7"))));
+    Label->SetColorAndOpacity(FTavernEditorPalette::Get(Preferences.bLight).Text);
+    GeneratedOptionLabels.RemoveAll([](const auto& Item) { return !Item.IsValid(); });
+    GeneratedOptionLabels.Add(Label);
     return Label;
 }
 

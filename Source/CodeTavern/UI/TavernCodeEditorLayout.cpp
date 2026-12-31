@@ -16,6 +16,7 @@
 #include "Components/ScaleBoxSlot.h"
 #include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
+#include "Components/Slider.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
@@ -31,6 +32,7 @@ FLinearColor Color(const TCHAR* Hex) { return FLinearColor::FromSRGBColor(FColor
 void UTavernCodeEditorWidget::BuildNativeLayout()
 {
     if (NativeRoot && WidgetTree->RootWidget == NativeRoot) return;
+    EnsurePreferences();
     // Reuse the five bound controls and their source text/event identities where available.
     // All changes affect this transient widget instance; the Blueprint template/package is never saved.
     if (!Cast<UTavernCodeInput>(CodeInput))
@@ -93,21 +95,11 @@ void UTavernCodeEditorWidget::BuildNativeLayout()
         Control->SetContent(Label(NAME_None, Text, 12, Foreground));
     };
 
-    UScaleBox* Scale = WidgetTree->ConstructWidget<UScaleBox>(UScaleBox::StaticClass(), TEXT("NativeEditorRoot"));
-    Scale->SetStretch(EStretch::ScaleToFit);
-    Scale->SetStretchDirection(EStretchDirection::Both);
-    Scale->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-    USizeBox* Reference = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("EditorReferenceSize"));
-    Reference->SetWidthOverride(1280); Reference->SetHeightOverride(720);
-    Reference->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-    Scale->SetContent(Reference);
-    UScaleBoxSlot* ScaleSlot = CastChecked<UScaleBoxSlot>(Reference->Slot);
-    ScaleSlot->SetHorizontalAlignment(HAlign_Left);
-    ScaleSlot->SetVerticalAlignment(VAlign_Top);
     UCanvasPanel* Canvas = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("EditorCanvas"));
+    WindowCanvas = Canvas;
     Canvas->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-    Reference->SetContent(Canvas);
     UBorder* Panel = Surface(TEXT("EditorPanel"), TEXT("151C27"), 10.f, FMargin(16));
+    EditorPanel = Panel;
     UCanvasPanelSlot* PanelSlot = Canvas->AddChildToCanvas(Panel);
     PanelSlot->SetPosition(FVector2D(20, 20)); PanelSlot->SetSize(FVector2D(496, 680));
     UVerticalBox* Column = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("EditorColumn"));
@@ -115,7 +107,18 @@ void UTavernCodeEditorWidget::BuildNativeLayout()
 
     UTextBlock* Title = Label(TEXT("EditorTitle"), TEXT("Code Tavern"), 24, TEXT("E6EDF7"));
     Title->SetFont(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"), 24));
-    Column->AddChildToVerticalBox(Title)->SetPadding(FMargin(0, 0, 0, 2));
+    HeaderHandle = Surface(TEXT("EditorHeaderHandle"),TEXT("151C27"),0.f,FMargin(0));
+    HeaderHandle->OnMouseButtonDownEvent.BindDynamic(this,&UTavernCodeEditorWidget::HeaderDown);
+    HeaderHandle->SetCursor(EMouseCursor::CardinalCross);
+    auto* HeaderRow = WidgetTree->ConstructWidget<UHorizontalBox>();
+    HeaderHandle->SetContent(HeaderRow);
+    HeaderRow->AddChildToHorizontalBox(Title)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+    SettingsButton = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(),TEXT("SettingsButton"));
+    Button(SettingsButton,TEXT("\u2699"),TEXT("2A3547"),TEXT("3A485D"),TEXT("E6EDF7"));
+    SettingsButton->SetToolTipText(FText::FromString(TEXT("Editor settings")));
+    SettingsButton->OnClicked.AddUniqueDynamic(this,&UTavernCodeEditorWidget::ToggleSettings);
+    HeaderRow->AddChildToHorizontalBox(SettingsButton);
+    Column->AddChildToVerticalBox(HeaderHandle)->SetPadding(FMargin(0,0,0,2));
     UHorizontalBox* Toolbar = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("EditorToolbar"));
     Column->AddChildToVerticalBox(Toolbar)->SetPadding(FMargin(0, 0, 0, 8));
     Button(RunButton, TEXT("Run"), TEXT("3ED6A0"), TEXT("68E8BA"), TEXT("081811"));
@@ -238,7 +241,38 @@ void UTavernCodeEditorWidget::BuildNativeLayout()
     DiagnosticText->SetShadowOffset(FVector2D::ZeroVector);
     ConsoleScroll->AddChild(DiagnosticText);
 
-    NativeRoot = Scale;
-    WidgetTree->RootWidget = Scale;
+    ResizeHandle = Surface(TEXT("EditorResizeHandle"),TEXT("202A39"),3.f,FMargin(0));
+    ResizeHandle->SetContent(Label(TEXT("ResizeMarker"),TEXT("\u25e2"),16,TEXT("94A3B8")));
+    ResizeHandle->SetCursor(EMouseCursor::ResizeSouthEast);
+    ResizeHandle->SetToolTipText(FText::FromString(TEXT("Drag to resize editor")));
+    ResizeHandle->OnMouseButtonDownEvent.BindDynamic(this,&UTavernCodeEditorWidget::ResizeDown);
+    Canvas->AddChildToCanvas(ResizeHandle)->SetSize(FVector2D(20,20));
+    SettingsPanel = Surface(TEXT("EditorSettingsPanel"),TEXT("151C27"),6.f,FMargin(12));
+    Canvas->AddChildToCanvas(SettingsPanel)->SetSize(FVector2D(296,168));
+    auto* SettingsColumn = WidgetTree->ConstructWidget<UVerticalBox>(); SettingsPanel->SetContent(SettingsColumn);
+    SettingsColumn->AddChildToVerticalBox(Label(TEXT("SettingsTitle"),TEXT("EDITOR SETTINGS"),12,TEXT("E6EDF7")));
+    auto* ThemeRow = WidgetTree->ConstructWidget<UHorizontalBox>(); SettingsColumn->AddChildToVerticalBox(ThemeRow)->SetPadding(FMargin(0,8,0,8));
+    auto* Dark = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(),TEXT("DarkThemeButton"));
+    auto* Light = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(),TEXT("LightThemeButton"));
+    Button(Dark,TEXT("Dark"),TEXT("2A3547"),TEXT("3A485D"),TEXT("E6EDF7"));
+    Button(Light,TEXT("Light"),TEXT("2A3547"),TEXT("3A485D"),TEXT("E6EDF7"));
+    Dark->OnClicked.AddUniqueDynamic(this,&UTavernCodeEditorWidget::SelectDark);
+    Light->OnClicked.AddUniqueDynamic(this,&UTavernCodeEditorWidget::SelectLight);
+    ThemeRow->AddChildToHorizontalBox(Dark)->SetPadding(FMargin(0,0,8,0)); ThemeRow->AddChildToHorizontalBox(Light);
+    auto* FontRow = WidgetTree->ConstructWidget<UHorizontalBox>(); SettingsColumn->AddChildToVerticalBox(FontRow)->SetPadding(FMargin(0,0,0,8));
+    FontRow->AddChildToHorizontalBox(Label(TEXT("FontLabel"),TEXT("Font  "),12,TEXT("E6EDF7")));
+    FontSlider = WidgetTree->ConstructWidget<USlider>(USlider::StaticClass(),TEXT("EditorFontSlider"));
+    FontSlider->SetMinValue(12); FontSlider->SetMaxValue(24); FontSlider->SetStepSize(1);
+    FontSlider->OnValueChanged.AddUniqueDynamic(this,&UTavernCodeEditorWidget::FontChanged);
+    FontRow->AddChildToHorizontalBox(FontSlider)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+    FontValue = Label(TEXT("FontValue"),TEXT("16"),12,TEXT("E6EDF7")); FontRow->AddChildToHorizontalBox(FontValue)->SetPadding(FMargin(8,0,0,0));
+    auto* Reset = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(),TEXT("ResetEditorDefaultsButton"));
+    Button(Reset,TEXT("Reset to Defaults"),TEXT("2A3547"),TEXT("3A485D"),TEXT("E6EDF7"));
+    Reset->OnClicked.AddUniqueDynamic(this,&UTavernCodeEditorWidget::ResetPreferences);
+    SettingsColumn->AddChildToVerticalBox(Reset);
+    SettingsPanel->SetVisibility(ESlateVisibility::Collapsed);
+    NativeRoot = Canvas;
+    WidgetTree->RootWidget = Canvas;
+    ApplyTheme(); ArrangeWindow();
     bHasConsoleSnapshot = false;
 }

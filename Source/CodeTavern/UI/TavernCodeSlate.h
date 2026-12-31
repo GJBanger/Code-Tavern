@@ -15,4 +15,5 @@ public:
     void SelectRange(const FTextLocation& A, const FTextLocation& B) { EditableText->SelectText(A, B); }
     FReply SendKey(const FKeyEvent& Event) { return StaticCastSharedPtr<SWidget>(EditableText)->OnKeyDown(FGeometry(), Event); }
     FReply SendCharacter(const FCharacterEvent& Event) { return StaticCastSharedPtr<SWidget>(EditableText)->OnKeyChar(FGeometry(), Event); }
+    void TickText(const FGeometry& Geometry) { StaticCastSharedPtr<SWidget>(EditableText)->Tick(Geometry,0.,.016f); }
 };

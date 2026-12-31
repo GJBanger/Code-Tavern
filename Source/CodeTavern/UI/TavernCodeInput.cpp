@@ -1,5 +1,9 @@
 #include "TavernCodeInput.h"
 #include "TavernCodeSlate.h"
+#include "TavernSyntaxMarshaller.h"
+#include "TavernEditorPreferences.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
+#include "Brushes/SlateColorBrush.h"
 #include "Framework/Text/SlateTextLayout.h"
 #include "Rendering/DrawElements.h"
 #include "Styling/CoreStyle.h"
@@ -9,7 +13,6 @@
 
 namespace
 {
-constexpr float GutterWidth = 64.f; // Fits all five digits permitted by the bounded source size.
 class FTavernCodeLayout final : public FSlateTextLayout
 {
 public:
@@ -21,6 +24,9 @@ public:
         const float PaintScale = Geometry.Scale;
         const float Width = Geometry.GetLocalSize().X;
         const int32 Error = Model.IsValid() ? Model->GetErrorLine() : 0;
+        const bool Light = Model.IsValid() && Model->IsLightTheme();
+        const float GutterWidth = Model.IsValid() ? Model->GetGutterWidth() : 64.f;
+        const auto Palette = FTavernEditorPalette::Get(Light);
         const auto& Lines = GetLineViews();
         const int32 FirstVisible = FMath::Max(0, Algo::LowerBoundBy(Lines, 0.0,
             [](const FTextLayout::FLineView& Line) { return Line.Offset.Y; }) - 1);
@@ -35,7 +41,8 @@ public:
             if (Line.ModelIndex + 1 == Error)
                 FSlateDrawElement::MakeBox(Elements, Layer,
                     Geometry.ToPaintGeometry(FVector2D(Width, H), FSlateLayoutTransform(FVector2D(0, Y))),
-                    FCoreStyle::Get().GetBrush(TEXT("WhiteBrush")), ESlateDrawEffect::None, FLinearColor(.36f, .045f, .035f, .65f));
+                    FCoreStyle::Get().GetBrush(TEXT("WhiteBrush")), ESlateDrawEffect::None,
+                    Light ? FLinearColor(1.f,.83f,.81f,.8f) : FLinearColor(.36f, .045f, .035f, .65f));
         }
         // A fixed gutter remains separate when long code scrolls horizontally.
         Elements.PushClip(FSlateClippingZone(Geometry.GetRenderBoundingRect(
@@ -51,7 +58,7 @@ public:
             FSlateDrawElement::MakeText(Elements, Highest + 1,
                 Geometry.ToPaintGeometry(FVector2D(GutterWidth - 8, Line.TextHeight / PaintScale), FSlateLayoutTransform(FVector2D(0, Y))),
                 FString::FromInt(Line.ModelIndex + 1), GetDefaultTextStyle().Font,
-                ESlateDrawEffect::None, Line.ModelIndex + 1 == Error ? FLinearColor(1.f, .6f, .55f) : FLinearColor(.44f, .52f, .63f));
+                ESlateDrawEffect::None, Line.ModelIndex + 1 == Error ? Palette.Error : Palette.Muted);
         }
         return Highest + 1;
     }
@@ -63,7 +70,10 @@ private:
 TSharedRef<SWidget> UTavernCodeInput::RebuildWidget()
 {
     CodeLayout.Reset();
+    SyntaxMarshaller = MakeShared<FTavernSyntaxMarshaller>();
+    SyntaxMarshaller->SetLight(bLightTheme);
     CodeBox = SNew(STavernCodeBox)
+        .Marshaller(SyntaxMarshaller)
         .Style(&WidgetStyle).AllowContextMenu(AllowContextMenu).IsReadOnly(GetIsReadOnly())
         .VirtualKeyboardOptions(VirtualKeyboardOptions).VirtualKeyboardDismissAction(VirtualKeyboardDismissAction)
         .CreateSlateTextLayout(FCreateSlateTextLayout::CreateLambda([this](SWidget* Owner, const FTextBlockStyle& Style)
@@ -80,10 +90,28 @@ TSharedRef<SWidget> UTavernCodeInput::RebuildWidget()
     return CodeBox.ToSharedRef();
 }
 
+void UTavernCodeInput::ApplyAppearance(bool Light, int32 FontSize)
+{
+    bLightTheme = Light;
+    const auto P = FTavernEditorPalette::Get(Light);
+    WidgetStyle.TextStyle.Font.Size = FMath::Clamp(FontSize,12,24);
+    WidgetStyle.TextStyle.SetColorAndOpacity(P.Text).SetHighlightColor(P.Selection)
+        .SetSelectedBackgroundColor(P.Selection).SetHighlightShape(FSlateColorBrush(FLinearColor::White));
+    WidgetStyle.SetForegroundColor(P.Text).SetFocusedForegroundColor(P.Text).SetReadOnlyForegroundColor(P.Text);
+    WidgetStyle.SetBackgroundImageNormal(FSlateRoundedBoxBrush(P.Input,6.f,P.Border,1.f));
+    WidgetStyle.SetBackgroundImageHovered(WidgetStyle.BackgroundImageNormal);
+    WidgetStyle.SetBackgroundImageFocused(WidgetStyle.BackgroundImageNormal);
+    WidgetStyle.SetBackgroundImageReadOnly(WidgetStyle.BackgroundImageNormal);
+    SetMargin(FMargin(GetGutterWidth(),0,0,0));
+    if (SyntaxMarshaller) SyntaxMarshaller->SetLight(Light);
+    if (CodeBox) { CodeBox->SetStyle(&WidgetStyle); CodeBox->SetTextStyle(&WidgetStyle.TextStyle); }
+    SetForegroundColor(P.Text);
+}
+
 void UTavernCodeInput::ReleaseSlateResources(bool bReleaseChildren)
 {
     Super::ReleaseSlateResources(bReleaseChildren);
-    CodeBox.Reset(); CodeLayout.Reset();
+    CodeBox.Reset(); CodeLayout.Reset(); SyntaxMarshaller.Reset();
 }
 
 void UTavernCodeInput::SetErrorLine(int32 Line)
